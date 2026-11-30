@@ -277,14 +277,15 @@ class OverlayService : Service() {
         refreshPanel()
     }
 
-    private fun notice(message: String) {
+    private fun notice(message: String, detail: String? = null) {
         setPhase(Phase.IDLE)
         hidePill()
-        showCard(message, "")
+        showCard(if (detail == null) message else "$message\n\n$detail", "")
+        if (detail != null) ui.answerText.maxLines = 10
         speaker.begin()
         speaker.say(message)
         speaker.finish()
-        scheduleHideCard()
+        scheduleHideCard(if (detail != null) ERROR_CARD_MS else HIDE_CARD_MS)
     }
 
     private val voiceCallbacks = object : VoiceInput.Callbacks {
@@ -302,14 +303,18 @@ class OverlayService : Service() {
             else if (phase == Phase.LISTENING) ask(text)
         }
 
-        override fun onError(message: String) {
+        override fun onError(message: String, detail: String?) {
+            if (detail != null) {
+                val time = java.text.DateFormat.getDateTimeInstance().format(java.util.Date())
+                prefs.lastSpeechError = "$time\n$message\n$detail"
+            }
             if (listenMode == ListenMode.CONFIRM) {
                 resolveConfirmation(false)
                 return
             }
             if (phase != Phase.LISTENING) return
             abandonFocus()
-            notice(message)
+            notice(message, detail)
         }
     }
 
@@ -384,9 +389,9 @@ class OverlayService : Service() {
         refreshPanel()
     }
 
-    private fun scheduleHideCard() {
+    private fun scheduleHideCard(delayMs: Long = HIDE_CARD_MS) {
         main.removeCallbacks(hideCard)
-        main.postDelayed(hideCard, HIDE_CARD_MS)
+        main.postDelayed(hideCard, delayMs)
     }
 
     private fun refreshPanel() {
@@ -586,6 +591,7 @@ class OverlayService : Service() {
         private const val NOTIFICATION_ID = 7
         private const val CONFIRM_TIMEOUT_MS = 15_000L
         private const val HIDE_CARD_MS = 8_000L
+        private const val ERROR_CARD_MS = 30_000L
         private const val DIM_AFTER_MS = 10_000L
         private const val LONG_PRESS_MS = 700L
         private val YES_WORDS = setOf("yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go", "confirm", "please", "do")

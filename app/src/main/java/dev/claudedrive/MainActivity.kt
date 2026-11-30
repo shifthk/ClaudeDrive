@@ -124,11 +124,17 @@ class MainActivity : AppCompatActivity() {
         )
         setPermButton(b.permCar, CAR_PERMISSIONS.all { granted(it) })
 
-        b.speechStatus.text = if (SpeechRecognizer.isRecognitionAvailable(this)) {
+        val available = if (SpeechRecognizer.isRecognitionAvailable(this)) {
             "Speech recognition: available."
         } else {
             "Speech recognition: none found. Claude Drive needs a speech service, such as Google's, installed and turned on."
         }
+        val services = VoiceInput.installedServices(this).ifEmpty { listOf("none") }
+        val lastError = prefs.lastSpeechError.ifEmpty { "none yet" }
+        b.speechStatus.text = "$available\n\n" +
+            "Default speech service: ${VoiceInput.defaultService(this)}\n\n" +
+            "Installed speech services:\n${services.joinToString("\n") { "• $it" }}\n\n" +
+            "Last speech error:\n$lastError"
 
         b.accountStatus.text = if (prefs.isLoggedIn) "Signed in to Claude." else "Not signed in."
         b.lastExchange.text = prefs.lastExchange.ifEmpty { "Nothing yet. Tap the floating button and ask something." }

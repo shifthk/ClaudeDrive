@@ -5,7 +5,9 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.speech.RecognitionListener
+import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
@@ -18,7 +20,8 @@ class VoiceInput(private val context: Context, private val callbacks: Callbacks)
         fun onPartial(text: String)
         fun onFinal(text: String)
         fun onLevel(rmsDb: Float)
-        fun onError(message: String)
+        /** [detail] is diagnostic text for the screen, not for speaking. */
+        fun onError(message: String, detail: String? = null)
     }
 
     private var recognizer: SpeechRecognizer? = null
@@ -95,8 +98,13 @@ class VoiceInput(private val context: Context, private val callbacks: Callbacks)
                 return
             }
 
+            val detail = "Error $error (${errorName(error)}) after ${retryCount + 1} " +
+                (if (retryCount == 0) "try" else "tries") +
+                " · language ${Locale.getDefault().toLanguageTag()}\n" +
+                "Speech service: ${defaultService(context)}"
             callbacks.onError(
-                when (error) {
+                detail = detail,
+                message = when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH,
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "I didn't catch that."
                     SpeechRecognizer.ERROR_NETWORK,
@@ -128,6 +136,19 @@ class VoiceInput(private val context: Context, private val callbacks: Callbacks)
             SpeechRecognizer.ERROR_SERVER,
             SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
         )
+
+        /** The recognizer the system picks for apps, as set in the car's settings. */
+        fun defaultService(context: Context): String =
+            Settings.Secure.getString(context.contentResolver, "voice_recognition_service")
+                ?.takeIf { it.isNotBlank() } ?: "none set"
+
+        /** Every installed speech recognition service, by package and label. */
+        fun installedServices(context: Context): List<String> {
+            val pm = context.packageManager
+            return pm.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0).map {
+                "${it.loadLabel(pm)} (${it.serviceInfo.packageName})"
+            }
+        }
 
         private fun errorName(code: Int): String = when (code) {
             SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "NETWORK_TIMEOUT"

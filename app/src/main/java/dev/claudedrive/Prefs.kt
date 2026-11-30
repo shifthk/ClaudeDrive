@@ -62,6 +62,10 @@ class Prefs(context: Context) {
         get() = sp.getString("last_exchange", "") ?: ""
         set(value) = sp.edit().putString("last_exchange", value).apply()
 
+    var lastSpeechError: String
+        get() = sp.getString("last_speech_error", "") ?: ""
+        set(value) = sp.edit().putString("last_speech_error", value).apply()
+
     companion object {
         private const val KEY_ACCESS_TOKEN = "access_token"
         private const val KEY_REFRESH_TOKEN = "refresh_token"
