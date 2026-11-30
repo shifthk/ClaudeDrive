@@ -3,9 +3,12 @@ package dev.claudedrive
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Log
 import java.util.Locale
 
 /** Wraps the car's speech recognition service. Use from the main thread only. */
@@ -19,11 +22,18 @@ class VoiceInput(private val context: Context, private val callbacks: Callbacks)
     }
 
     private var recognizer: SpeechRecognizer? = null
+    private val main = Handler(Looper.getMainLooper())
+    private var retryCount = 0
 
     fun isAvailable(): Boolean = SpeechRecognizer.isRecognitionAvailable(context)
 
     fun start() {
         stop()
+        retryCount = 0
+        startInternal()
+    }
+
+    private fun startInternal() {
         val r = SpeechRecognizer.createSpeechRecognizer(context)
         r.setRecognitionListener(listener)
         recognizer = r
@@ -43,6 +53,7 @@ class VoiceInput(private val context: Context, private val callbacks: Callbacks)
     }
 
     fun stop() {
+        main.removeCallbacksAndMessages(RETRY_TOKEN)
         recognizer?.let {
             it.cancel()
             it.destroy()
@@ -70,7 +81,20 @@ class VoiceInput(private val context: Context, private val callbacks: Callbacks)
         }
 
         override fun onError(error: Int) {
-            stop()
+            Log.w(TAG, "Speech error code: $error (${errorName(error)})")
+            recognizer?.let {
+                it.cancel()
+                it.destroy()
+            }
+            recognizer = null
+
+            if (error in RETRYABLE_ERRORS && retryCount < MAX_RETRIES) {
+                retryCount++
+                Log.d(TAG, "Retrying speech recognition (attempt $retryCount)")
+                main.postAtTime({ startInternal() }, RETRY_TOKEN, android.os.SystemClock.uptimeMillis() + RETRY_DELAY_MS)
+                return
+            }
+
             callbacks.onError(
                 when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH,
@@ -81,7 +105,11 @@ class VoiceInput(private val context: Context, private val callbacks: Callbacks)
                         "Microphone access is off. Allow it in the Claude Drive app."
                     SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "The microphone is busy. Try again."
                     SpeechRecognizer.ERROR_AUDIO -> "The microphone isn't working right now."
-                    else -> "Speech recognition stopped unexpectedly. Try again."
+                    SpeechRecognizer.ERROR_CLIENT ->
+                        "Speech service failed to start. Check that Google is updated in Settings > Apps."
+                    SpeechRecognizer.ERROR_SERVER ->
+                        "Google's speech server couldn't be reached. Check your data connection."
+                    else -> "Speech error $error (${errorName(error)}). Try again."
                 }
             )
         }
@@ -89,4 +117,29 @@ class VoiceInput(private val context: Context, private val callbacks: Callbacks)
 
     private fun firstResult(b: Bundle?): String? =
         b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
+
+    companion object {
+        private const val TAG = "VoiceInput"
+        private const val MAX_RETRIES = 2
+        private const val RETRY_DELAY_MS = 500L
+        private val RETRY_TOKEN = Any()
+        private val RETRYABLE_ERRORS = setOf(
+            SpeechRecognizer.ERROR_CLIENT,
+            SpeechRecognizer.ERROR_SERVER,
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+        )
+
+        private fun errorName(code: Int): String = when (code) {
+            SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "NETWORK_TIMEOUT"
+            SpeechRecognizer.ERROR_NETWORK -> "NETWORK"
+            SpeechRecognizer.ERROR_AUDIO -> "AUDIO"
+            SpeechRecognizer.ERROR_SERVER -> "SERVER"
+            SpeechRecognizer.ERROR_CLIENT -> "CLIENT"
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "SPEECH_TIMEOUT"
+            SpeechRecognizer.ERROR_NO_MATCH -> "NO_MATCH"
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "RECOGNIZER_BUSY"
+            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "INSUFFICIENT_PERMISSIONS"
+            else -> "UNKNOWN_$code"
+        }
+    }
 }
