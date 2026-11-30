@@ -43,7 +43,8 @@ class Prefs(context: Context) {
     }
 
     var model: String
-        get() = sp.getString("model", MODEL_SONNET) ?: MODEL_SONNET
+        // Earlier versions saved model IDs that don't exist; fall back to the default for those.
+        get() = sp.getString("model", null)?.takeIf { it in MODELS } ?: MODEL_HAIKU
         set(value) = sp.edit().putString("model", value).apply()
 
     var answerLength: String
@@ -62,6 +63,15 @@ class Prefs(context: Context) {
         get() = sp.getString("last_exchange", "") ?: ""
         set(value) = sp.edit().putString("last_exchange", value).apply()
 
+    /** Flattened ComponentName of the driver's chosen recognizer; null means try each automatically. */
+    var speechService: String?
+        get() = sp.getString("speech_service", null)
+        set(value) = sp.edit().putString("speech_service", value).apply()
+
+    var lastWorkingSpeechService: String?
+        get() = sp.getString("last_working_speech_service", null)
+        set(value) = sp.edit().putString("last_working_speech_service", value).apply()
+
     var lastSpeechError: String
         get() = sp.getString("last_speech_error", "") ?: ""
         set(value) = sp.edit().putString("last_speech_error", value).apply()
@@ -69,9 +79,11 @@ class Prefs(context: Context) {
     companion object {
         private const val KEY_ACCESS_TOKEN = "access_token"
         private const val KEY_REFRESH_TOKEN = "refresh_token"
-        const val MODEL_SONNET = "claude-sonnet-4-5-20250514"
-        const val MODEL_HAIKU = "claude-haiku-4-5-20250514"
-        const val MODEL_OPUS = "claude-opus-4-5-20250514"
+        const val MODEL_SONNET = "claude-sonnet-5-5"
+        // With a Claude subscription sign-in, only Haiku 4.5 is accepted; the 5.5 models get 429.
+        const val MODEL_HAIKU = "claude-haiku-4-5"
+        const val MODEL_OPUS = "claude-opus-5-5"
+        private val MODELS = setOf(MODEL_SONNET, MODEL_HAIKU, MODEL_OPUS)
         const val LENGTH_SHORT = "short"
         const val LENGTH_NORMAL = "normal"
         const val LENGTH_DETAILED = "detailed"

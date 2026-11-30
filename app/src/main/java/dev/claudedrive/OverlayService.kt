@@ -106,7 +106,7 @@ class OverlayService : Service() {
         prefs = Prefs(this)
         car = CarState(this).also { it.start() }
         agent = ClaudeAgent(prefs, OAuthManager(prefs), car, CarTools(this, car))
-        voice = VoiceInput(this, voiceCallbacks)
+        voice = VoiceInput(this, prefs, voiceCallbacks)
         speaker = Speaker(this) { onSpeechIdle() }
         addPanel()
         addOrb()
@@ -160,7 +160,7 @@ class OverlayService : Service() {
             !hasPermission(Manifest.permission.RECORD_AUDIO) ->
                 return notice("Allow microphone access in the Claude Drive app.")
             !voice.isAvailable() ->
-                return notice("This car has no speech recognition service. Turn one on, such as Google's, then try again.")
+                return notice("This car has no speech recognition service. Download offline speech in the Claude Drive app.")
         }
         speaker.stop()
         requestFocus()

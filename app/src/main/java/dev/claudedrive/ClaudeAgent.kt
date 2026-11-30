@@ -180,8 +180,9 @@ class ClaudeAgent(
         val response: Response = call.execute()
         if (!response.isSuccessful) {
             val code = response.code
-            response.close()
-            throw IOException("API error $code")
+            val detail = response.use { it.body?.string().orEmpty().take(500) }
+            Log.w(TAG, "API error $code: $detail")
+            throw ApiError(code)
         }
 
         val reader = response.body?.byteStream()?.bufferedReader()
@@ -365,15 +366,17 @@ class ClaudeAgent(
         while (history.size > mark) history.removeAt(history.lastIndex)
     }
 
+    private class ApiError(val code: Int) : Exception("API error $code")
+
     private fun friendly(e: Throwable): String = when {
-        e is IOException && e.message?.contains("401") == true ->
+        e is ApiError && (e.code == 401 || e.code == 403) ->
             "Claude session expired. Sign in again in the app."
-        e is IOException && e.message?.contains("429") == true ->
-            "Rate limited. Try again in a minute."
-        e is IOException && e.message?.contains("5") == true ->
-            "The server is busy. Try again in a moment."
-        e is IOException ->
-            "Can't reach Claude. The car may have no signal."
+        e is ApiError && e.code == 429 && prefs.model != Prefs.MODEL_HAIKU ->
+            "Claude refused this model. Switch to Haiku in the Claude Drive app."
+        e is ApiError && e.code == 429 -> "Rate limited. Try again in a minute."
+        e is ApiError && e.code >= 500 -> "The server is busy. Try again in a moment."
+        e is ApiError -> "Claude turned down the request (error ${e.code})."
+        e is IOException -> "Can't reach Claude. The car may have no signal."
         else -> "Something went wrong: ${e.message ?: ""}"
     }
 

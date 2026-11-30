@@ -9,7 +9,9 @@ import android.os.Bundle
 import android.provider.Settings
 import android.speech.SpeechRecognizer
 import android.widget.Button
+import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
@@ -43,6 +45,15 @@ class MainActivity : AppCompatActivity() {
         }
         b.permCar.setOnClickListener { request(*CAR_PERMISSIONS) }
         b.carRow.isVisible = car.isAutomotive
+        b.speechServiceButton.setOnClickListener { pickSpeechService() }
+        b.moonshineDownload.setOnClickListener {
+            MoonshineModel.download(this)
+            refreshModels()
+        }
+        b.voskDownload.setOnClickListener {
+            VoskModel.download(this)
+            refreshModels()
+        }
 
         b.signOut.setOnClickListener {
             prefs.clearAuth()
@@ -125,19 +136,79 @@ class MainActivity : AppCompatActivity() {
         setPermButton(b.permCar, CAR_PERMISSIONS.all { granted(it) })
 
         val available = if (SpeechRecognizer.isRecognitionAvailable(this)) {
-            "Speech recognition: available."
+            "Car speech services: found."
         } else {
-            "Speech recognition: none found. Claude Drive needs a speech service, such as Google's, installed and turned on."
+            "Car speech services: none found. Use offline speech."
         }
-        val services = VoiceInput.installedServices(this).ifEmpty { listOf("none") }
+        val services = VoiceInput.installedServices(this)
+        fun name(key: String?): String? = when (key) {
+            VoiceInput.MOONSHINE -> "Moonshine (offline)"
+            VoiceInput.VOSK -> "Vosk (offline)"
+            else -> services.firstOrNull { it.component.flattenToString() == key }?.toString()
+        }
+        b.speechServiceButton.text = "Speech service: ${name(prefs.speechService)?.substringBefore(" (") ?: "Automatic"}"
+        val lastGood = name(prefs.lastWorkingSpeechService)
+        refreshModels()
+        val installed = services.map { "• $it" }.ifEmpty { listOf("• none") }.joinToString("\n")
         val lastError = prefs.lastSpeechError.ifEmpty { "none yet" }
         b.speechStatus.text = "$available\n\n" +
-            "Default speech service: ${VoiceInput.defaultService(this)}\n\n" +
-            "Installed speech services:\n${services.joinToString("\n") { "• $it" }}\n\n" +
+            "Last service that worked: ${lastGood ?: "none yet"}\n" +
+            "Car's default: ${VoiceInput.defaultService(this)}\n\n" +
+            "Installed speech services:\n$installed\n\n" +
             "Last speech error:\n$lastError"
 
         b.accountStatus.text = if (prefs.isLoggedIn) "Signed in to Claude." else "Not signed in."
         b.lastExchange.text = prefs.lastExchange.ifEmpty { "Nothing yet. Tap the floating button and ask something." }
+    }
+
+    private fun pickSpeechService() {
+        val services = VoiceInput.installedServices(this)
+        val keys = listOf(null, VoiceInput.MOONSHINE, VoiceInput.VOSK) + services.map { it.component.flattenToString() }
+        val labels = listOf(
+            "Automatic (try each until one works)",
+            "Moonshine (offline, English, most accurate)",
+            "Vosk (offline, English, smaller download)",
+        ) + services.map { it.toString() }
+        AlertDialog.Builder(this)
+            .setTitle("Speech service")
+            .setSingleChoiceItems(labels.toTypedArray(), keys.indexOf(prefs.speechService).coerceAtLeast(0)) { dialog, which ->
+                prefs.speechService = keys[which]
+                when (keys[which]) {
+                    VoiceInput.MOONSHINE -> MoonshineModel.download(this)
+                    VoiceInput.VOSK -> VoskModel.download(this)
+                }
+                dialog.dismiss()
+                refresh()
+            }
+            .show()
+    }
+
+    private val modelTick = Runnable { refreshModels() }
+
+    private fun refreshModels() {
+        b.root.removeCallbacks(modelTick)
+        val moonshine = MoonshineModel.state(this)
+        val vosk = VoskModel.state(this)
+        showModel(b.moonshineStatus, b.moonshineDownload, "Moonshine", moonshine, MoonshineModel.DESCRIPTION)
+        showModel(b.voskStatus, b.voskDownload, "Vosk", vosk, VoskModel.DESCRIPTION)
+        if (moonshine.isBusy || vosk.isBusy) b.root.postDelayed(modelTick, 500)
+    }
+
+    private fun showModel(status: TextView, button: Button, name: String, state: ModelState, size: String) {
+        status.text = "$name offline speech: " + when (state) {
+            ModelState.NotDownloaded -> "not downloaded ($size)"
+            is ModelState.Downloading -> "downloading ${state.percent}%"
+            ModelState.Unpacking -> "unpacking"
+            ModelState.Ready -> "ready"
+            is ModelState.Failed -> state.message
+        }
+        button.isVisible = state == ModelState.NotDownloaded || state is ModelState.Failed
+        button.text = if (state is ModelState.Failed) "Retry" else "Download"
+    }
+
+    override fun onPause() {
+        super.onPause()
+        b.root.removeCallbacks(modelTick)
     }
 
     private fun setPermButton(button: Button, isGranted: Boolean) {

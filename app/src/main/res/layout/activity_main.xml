@@ -141,10 +141,68 @@
                     android:textColor="@color/text" />
             </LinearLayout>
 
+            <Button
+                android:id="@+id/speechServiceButton"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_btn_outline"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:textAllCaps="false"
+                android:textColor="@color/text"
+                android:textSize="17sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:gravity="center_vertical"
+                android:minHeight="56dp">
+
+                <TextView
+                    android:id="@+id/moonshineStatus"
+                    style="@style/RowLabel" />
+
+                <Button
+                    android:id="@+id/moonshineDownload"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:background="@drawable/bg_btn_outline"
+                    android:paddingStart="20dp"
+                    android:paddingEnd="20dp"
+                    android:textAllCaps="false"
+                    android:textColor="@color/text" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:minHeight="56dp">
+
+                <TextView
+                    android:id="@+id/voskStatus"
+                    style="@style/RowLabel" />
+
+                <Button
+                    android:id="@+id/voskDownload"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:background="@drawable/bg_btn_outline"
+                    android:paddingStart="20dp"
+                    android:paddingEnd="20dp"
+                    android:textAllCaps="false"
+                    android:textColor="@color/text" />
+            </LinearLayout>
+
             <TextView
                 android:id="@+id/speechStatus"
                 style="@style/Muted"
-                android:layout_marginTop="8dp" />
+                android:layout_marginTop="8dp"
+                android:textIsSelectable="true" />
         </LinearLayout>
 
         <!-- Claude -->
@@ -186,7 +244,7 @@
                     android:id="@+id/modelSonnet"
                     android:layout_width="match_parent"
                     android:layout_height="52dp"
-                    android:text="Sonnet 4.5 · fast and smart"
+                    android:text="Sonnet 5.5 · smarter, may be refused on a subscription"
                     android:textColor="@color/text"
                     android:textSize="16sp" />
 
@@ -194,7 +252,7 @@
                     android:id="@+id/modelHaiku"
                     android:layout_width="match_parent"
                     android:layout_height="52dp"
-                    android:text="Haiku 4.5 · fastest"
+                    android:text="Haiku 4.5 · fastest, works with a subscription"
                     android:textColor="@color/text"
                     android:textSize="16sp" />
 
@@ -202,7 +260,7 @@
                     android:id="@+id/modelOpus"
                     android:layout_width="match_parent"
                     android:layout_height="52dp"
-                    android:text="Opus 4.5 · most capable"
+                    android:text="Opus 5.5 · most capable, may be refused on a subscription"
                     android:textColor="@color/text"
                     android:textSize="16sp" />
             </RadioGroup>
