@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ground">#FF0B0E12</color>
+    <color name="surface">#FF161B22</color>
+    <color name="surface_glass">#F5161B22</color>
+    <color name="surface_sunk">#FF0F141A</color>
+    <color name="line">#FF2A3340</color>
+    <color name="text">#FFECEEF1</color>
+    <color name="text_muted">#FF9AA4B2</color>
+    <color name="clay">#FFD97757</color>
+    <color name="clay_soft">#FFF0A585</color>
+    <color name="on_clay">#FF1A0F0A</color>
+    <color name="ok">#FF5CC8A0</color>
+    <color name="chip_nav_bg">#FF1F2D40</color>
+    <color name="chip_nav_fg">#FF9CCBFF</color>
+</resources>

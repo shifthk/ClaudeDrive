@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Claude Drive</string>
+    <string name="notif_channel">Floating assistant</string>
+    <string name="notif_title">Claude is ready</string>
+    <string name="notif_text">Tap the floating button or open the app to change settings.</string>
+    <string name="notif_stop">Hide button</string>
+    <string name="orb_ask">Ask Claude</string>
+    <string name="orb_stop">Stop Claude</string>
+    <string name="close_answer">Close answer</string>
+    <string name="listening">Listening…</string>
+    <string name="yes">Yes</string>
+    <string name="no">No</string>
+</resources>

@@ -1,0 +1,603 @@
+package dev.claudedrive
+
+import android.Manifest
+import android.animation.ValueAnimator
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.graphics.PixelFormat
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.view.ContextThemeWrapper
+import android.view.Gravity
+import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.animation.doOnEnd
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.core.view.isVisible
+import dev.claudedrive.databinding.OverlayPanelBinding
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.hypot
+import kotlin.math.max
+
+class OverlayService : Service() {
+
+    private enum class Phase { IDLE, LISTENING, THINKING, SPEAKING, CONFIRMING }
+    private enum class ListenMode { QUESTION, CONFIRM }
+
+    private lateinit var wm: WindowManager
+    private lateinit var prefs: Prefs
+    private lateinit var car: CarState
+    private lateinit var agent: ClaudeAgent
+    private lateinit var voice: VoiceInput
+    private lateinit var speaker: Speaker
+    private lateinit var orb: OrbView
+    private lateinit var ui: OverlayPanelBinding
+    private lateinit var themed: Context
+    private lateinit var orbParams: WindowManager.LayoutParams
+    private lateinit var panelParams: WindowManager.LayoutParams
+
+    private val main = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var turnJob: Job? = null
+    private var turnId = 0
+    private var phase = Phase.IDLE
+    private var listenMode = ListenMode.QUESTION
+    private var confirmation: CompletableDeferred<Boolean>? = null
+    private var answerSegmentFresh = true
+    private val reply = StringBuilder()
+
+    private val density by lazy { resources.displayMetrics.density }
+    private val orbSize by lazy { dp(120) }
+    private val edgeMargin by lazy { dp(16) }
+
+    private val audio by lazy { getSystemService(AudioManager::class.java) }
+    private val focusRequest by lazy {
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .build()
+    }
+
+    private val hideCard = Runnable {
+        ui.answerCard.isVisible = false
+        refreshPanel()
+    }
+    private val dimOrb = Runnable { if (phase == Phase.IDLE) orb.dimmed = true }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        running = true
+        startInForeground()
+        wm = getSystemService(WindowManager::class.java)
+        prefs = Prefs(this)
+        car = CarState(this).also { it.start() }
+        agent = ClaudeAgent(prefs, OAuthManager(prefs), car, CarTools(this, car))
+        voice = VoiceInput(this, voiceCallbacks)
+        speaker = Speaker(this) { onSpeechIdle() }
+        addPanel()
+        addOrb()
+        setPhase(Phase.IDLE)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        return START_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        clampOrb()
+        snapToEdge()
+    }
+
+    override fun onDestroy() {
+        running = false
+        cancelTurn()
+        scope.cancel()
+        voice.stop()
+        speaker.shutdown()
+        car.stop()
+        main.removeCallbacksAndMessages(null)
+        runCatching { wm.removeView(orb) }
+        runCatching { wm.removeView(ui.root) }
+        super.onDestroy()
+    }
+
+    // ---- Conversation flow ----
+
+    private fun onOrbTap() {
+        orb.dimmed = false
+        when (phase) {
+            Phase.IDLE -> startListening()
+            Phase.LISTENING -> voice.finishNow()
+            else -> cancelTurn()
+        }
+    }
+
+    private fun startListening() {
+        main.removeCallbacks(hideCard)
+        ui.answerCard.isVisible = false
+        when {
+            !prefs.isLoggedIn ->
+                return notice("Sign in with your Claude account in the Claude Drive app first.")
+            !hasPermission(Manifest.permission.RECORD_AUDIO) ->
+                return notice("Allow microphone access in the Claude Drive app.")
+            !voice.isAvailable() ->
+                return notice("This car has no speech recognition service. Turn one on, such as Google's, then try again.")
+        }
+        speaker.stop()
+        requestFocus()
+        listenMode = ListenMode.QUESTION
+        setPhase(Phase.LISTENING)
+        showPill(getString(R.string.listening), listening = true)
+        voice.start()
+    }
+
+    private fun ask(question: String) {
+        val id = ++turnId
+        setPhase(Phase.THINKING)
+        showPill("“$question”", listening = false)
+        answerSegmentFresh = true
+        reply.clear()
+        speaker.begin()
+
+        val listener = object : ClaudeAgent.Listener {
+            override fun onToolStarted(label: String) = onMain(id) {
+                if (phase == Phase.SPEAKING) setPhase(Phase.THINKING)
+                if (!ui.pill.isVisible) showPill("Checking", listening = false)
+                addChip(label)
+                answerSegmentFresh = true
+            }
+
+            override fun onTextDelta(text: String) = onMain(id) {
+                if (phase == Phase.THINKING) {
+                    setPhase(Phase.SPEAKING)
+                    hidePill()
+                }
+                if (answerSegmentFresh) {
+                    reply.clear()
+                    answerSegmentFresh = false
+                }
+                reply.append(text)
+                showCard(Speaker.clean(reply.toString()), "Speaking")
+                speaker.feed(text)
+            }
+
+            override fun onDone(fullText: String) = onMain(id) {
+                prefs.lastExchange = "You: $question\n\nClaude: ${fullText.trim()}"
+                if (fullText.isBlank()) finishTurn() else speaker.finish()
+            }
+
+            override fun onError(message: String) = onMain(id) {
+                hidePill()
+                setPhase(Phase.SPEAKING)
+                showCard(message, "")
+                speaker.say(message)
+                speaker.finish()
+            }
+        }
+        turnJob = scope.launch { agent.ask(question, listener, ::confirmAction) }
+    }
+
+    /** Asks the driver to approve an action, by voice or by tapping Yes / No. */
+    private suspend fun confirmAction(prompt: String): Boolean = withContext(Dispatchers.Main) {
+        val decision = CompletableDeferred<Boolean>()
+        confirmation = decision
+        hidePill()
+        setPhase(Phase.CONFIRMING)
+        showCard(prompt, "Needs your OK", confirm = true)
+        speaker.say(prompt)
+        speaker.finish() // listening for yes/no starts once this has been spoken
+        val approved = withTimeoutOrNull(CONFIRM_TIMEOUT_MS) { decision.await() } ?: false
+        confirmation = null
+        voice.stop()
+        ui.confirmRow.isVisible = false
+        ui.answerStatus.text = if (approved) "Confirmed" else "Cancelled"
+        setPhase(Phase.THINKING)
+        showPill(if (approved) "Working on it" else "Cancelled", listening = false)
+        answerSegmentFresh = true
+        speaker.begin()
+        approved
+    }
+
+    private fun resolveConfirmation(approved: Boolean) {
+        confirmation?.complete(approved)
+    }
+
+    private fun onSpeechIdle() {
+        when (phase) {
+            Phase.SPEAKING -> finishTurn()
+            Phase.CONFIRMING -> if (confirmation?.isActive == true) {
+                listenMode = ListenMode.CONFIRM
+                orb.state = OrbView.State.LISTENING
+                voice.start()
+            }
+            Phase.IDLE -> abandonFocus()
+            else -> Unit
+        }
+    }
+
+    private fun finishTurn() {
+        setPhase(Phase.IDLE)
+        hidePill()
+        abandonFocus()
+        scheduleHideCard()
+    }
+
+    private fun cancelTurn() {
+        turnId++
+        confirmation?.complete(false)
+        confirmation = null
+        turnJob?.cancel()
+        turnJob = null
+        scope.launch(Dispatchers.IO) { agent.abortStream() }
+        voice.stop()
+        speaker.stop()
+        abandonFocus()
+        setPhase(Phase.IDLE)
+        hidePill()
+        ui.answerCard.isVisible = false
+        refreshPanel()
+    }
+
+    private fun notice(message: String) {
+        setPhase(Phase.IDLE)
+        hidePill()
+        showCard(message, "")
+        speaker.begin()
+        speaker.say(message)
+        speaker.finish()
+        scheduleHideCard()
+    }
+
+    private val voiceCallbacks = object : VoiceInput.Callbacks {
+        override fun onPartial(text: String) {
+            if (listenMode == ListenMode.QUESTION && phase == Phase.LISTENING) ui.pillText.text = text
+        }
+
+        override fun onLevel(rmsDb: Float) {
+            ui.waveform.setLevel(rmsDb)
+            orb.setLevel(rmsDb)
+        }
+
+        override fun onFinal(text: String) {
+            if (listenMode == ListenMode.CONFIRM) resolveConfirmation(isYes(text))
+            else if (phase == Phase.LISTENING) ask(text)
+        }
+
+        override fun onError(message: String) {
+            if (listenMode == ListenMode.CONFIRM) {
+                resolveConfirmation(false)
+                return
+            }
+            if (phase != Phase.LISTENING) return
+            abandonFocus()
+            notice(message)
+        }
+    }
+
+    private fun isYes(text: String): Boolean {
+        val words = text.lowercase().split(Regex("""[^\p{L}']+""")).toSet()
+        if (words.any { it in NO_WORDS }) return false
+        return words.any { it in YES_WORDS }
+    }
+
+    private fun onMain(id: Int, block: () -> Unit) {
+        main.post { if (id == turnId) block() }
+    }
+
+    // ---- Panel ----
+
+    private fun setPhase(p: Phase) {
+        phase = p
+        orb.state = when (p) {
+            Phase.IDLE -> OrbView.State.IDLE
+            Phase.LISTENING -> OrbView.State.LISTENING
+            Phase.THINKING -> OrbView.State.THINKING
+            Phase.SPEAKING, Phase.CONFIRMING -> OrbView.State.SPEAKING
+        }
+        orb.contentDescription = getString(if (p == Phase.IDLE) R.string.orb_ask else R.string.orb_stop)
+        main.removeCallbacks(dimOrb)
+        if (p == Phase.IDLE) main.postDelayed(dimOrb, DIM_AFTER_MS)
+    }
+
+    private fun showPill(text: String, listening: Boolean) {
+        ui.pill.isVisible = true
+        ui.waveform.isVisible = listening
+        ui.thinking.isVisible = !listening
+        ui.pillText.text = text
+        if (listening) {
+            ui.waveform.reset()
+            ui.chips.removeAllViews()
+        }
+        refreshPanel()
+    }
+
+    private fun hidePill() {
+        ui.pill.isVisible = false
+        ui.chips.removeAllViews()
+        refreshPanel()
+    }
+
+    private fun addChip(label: String) {
+        for (i in 0 until ui.chips.childCount) {
+            if ((ui.chips.getChildAt(i) as? TextView)?.text == label) return
+        }
+        val chip = TextView(themed).apply {
+            text = label
+            textSize = 15f
+            setTextColor(ContextCompat.getColor(context, R.color.chip_nav_fg))
+            background = ContextCompat.getDrawable(context, R.drawable.bg_chip)
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+        }
+        val lp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { marginStart = dp(10) }
+        ui.chips.addView(chip, lp)
+    }
+
+    private fun showCard(text: String, status: String, confirm: Boolean = false) {
+        main.removeCallbacks(hideCard)
+        ui.answerCard.isVisible = true
+        ui.answerText.maxLines = if (car.isMoving) 3 else 10
+        ui.answerText.text = text
+        ui.answerStatus.text = status
+        ui.confirmRow.isVisible = confirm
+        refreshPanel()
+    }
+
+    private fun scheduleHideCard() {
+        main.removeCallbacks(hideCard)
+        main.postDelayed(hideCard, HIDE_CARD_MS)
+    }
+
+    private fun refreshPanel() {
+        ui.root.isVisible = ui.answerCard.isVisible || ui.pill.isVisible
+    }
+
+    // ---- Windows ----
+
+    private fun overlayParams(w: Int, h: Int) = WindowManager.LayoutParams(
+        w, h,
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+        PixelFormat.TRANSLUCENT,
+    ).apply { gravity = Gravity.TOP or Gravity.START }
+
+    private fun addPanel() {
+        themed = ContextThemeWrapper(this, R.style.Overlay)
+        ui = OverlayPanelBinding.inflate(LayoutInflater.from(themed))
+        ui.root.isVisible = false
+        ui.closeButton.setOnClickListener { cancelTurn() }
+        ui.yesButton.setOnClickListener { resolveConfirmation(true) }
+        ui.noButton.setOnClickListener { resolveConfirmation(false) }
+        ui.root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (r - l != or - ol || b - t != ob - ot) main.post { positionPanel() }
+        }
+        panelParams = overlayParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT)
+        wm.addView(ui.root, panelParams)
+    }
+
+    private fun addOrb() {
+        orb = OrbView(themed)
+        orbParams = overlayParams(orbSize, orbSize)
+        val (_, sh) = screenSize()
+        orbParams.x = prefs.orbX.takeIf { it >= 0 } ?: edgeMargin
+        orbParams.y = prefs.orbY.takeIf { it >= 0 } ?: (sh - orbSize - dp(140))
+        clampOrb()
+        orb.setOnClickListener { onOrbTap() }
+        orb.setOnLongClickListener {
+            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        }
+        orb.setOnTouchListener(OrbDrag())
+        wm.addView(orb, orbParams)
+    }
+
+    /** Places the panel beside the orb, on whichever side has room, with bottoms lined up. */
+    private fun positionPanel() {
+        if (!::orbParams.isInitialized || !ui.root.isAttachedToWindow) return
+        val (sw, sh) = screenSize()
+        val w = ui.root.width
+        val h = ui.root.height
+        val onLeft = orbParams.x + orbSize / 2 < sw / 2
+        panelParams.x = (if (onLeft) orbParams.x + orbSize else orbParams.x - w).coerceIn(0, max(0, sw - w))
+        panelParams.y = (orbParams.y + dp(108) - h).coerceIn(0, max(0, sh - h))
+        wm.updateViewLayout(ui.root, panelParams)
+    }
+
+    private fun clampOrb() {
+        val (sw, sh) = screenSize()
+        orbParams.x = orbParams.x.coerceIn(0, max(0, sw - orbSize))
+        orbParams.y = orbParams.y.coerceIn(0, max(0, sh - orbSize))
+        if (::orb.isInitialized && orb.isAttachedToWindow) wm.updateViewLayout(orb, orbParams)
+    }
+
+    private fun snapToEdge() {
+        if (!::orb.isInitialized) return
+        val (sw, _) = screenSize()
+        val target = if (orbParams.x + orbSize / 2 < sw / 2) edgeMargin else sw - orbSize - edgeMargin
+        ValueAnimator.ofInt(orbParams.x, target).apply {
+            duration = 220
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                orbParams.x = it.animatedValue as Int
+                if (orb.isAttachedToWindow) {
+                    wm.updateViewLayout(orb, orbParams)
+                    positionPanel()
+                }
+            }
+            doOnEnd {
+                prefs.orbX = orbParams.x
+                prefs.orbY = orbParams.y
+            }
+            start()
+        }
+    }
+
+    private inner class OrbDrag : View.OnTouchListener {
+        private val slop = ViewConfiguration.get(this@OverlayService).scaledTouchSlop
+        private var downX = 0f
+        private var downY = 0f
+        private var startX = 0
+        private var startY = 0
+        private var dragging = false
+        private var longPressed = false
+        private val longPress = Runnable {
+            if (!dragging) {
+                longPressed = true
+                orb.performLongClick()
+            }
+        }
+
+        override fun onTouch(v: View, e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX
+                    downY = e.rawY
+                    startX = orbParams.x
+                    startY = orbParams.y
+                    dragging = false
+                    longPressed = false
+                    orb.dimmed = false
+                    main.postDelayed(longPress, LONG_PRESS_MS)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - downX
+                    val dy = e.rawY - downY
+                    if (!dragging && hypot(dx, dy) > slop) {
+                        dragging = true
+                        main.removeCallbacks(longPress)
+                    }
+                    if (dragging) {
+                        orbParams.x = startX + dx.toInt()
+                        orbParams.y = startY + dy.toInt()
+                        clampOrb()
+                        positionPanel()
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    main.removeCallbacks(longPress)
+                    if (dragging) snapToEdge() else if (!longPressed) v.performClick()
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    main.removeCallbacks(longPress)
+                    if (dragging) snapToEdge()
+                }
+            }
+            return true
+        }
+    }
+
+    // ---- System ----
+
+    private fun startInForeground() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL, getString(R.string.notif_channel), NotificationManager.IMPORTANCE_LOW)
+        )
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stop = PendingIntent.getService(
+            this, 1, Intent(this, OverlayService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_mic)
+            .setContentTitle(getString(R.string.notif_title))
+            .setContentText(getString(R.string.notif_text))
+            .setOngoing(true)
+            .setContentIntent(open)
+            .addAction(0, getString(R.string.notif_stop), stop)
+            .build()
+        var type = 0
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (hasPermission(Manifest.permission.ACCESS_FINE_LOCATION) ||
+                hasPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+            ) {
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            }
+        }
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+    }
+
+    private fun requestFocus() {
+        audio.requestAudioFocus(focusRequest)
+    }
+
+    private fun abandonFocus() {
+        audio.abandonAudioFocusRequest(focusRequest)
+    }
+
+    private fun screenSize(): Pair<Int, Int> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            wm.currentWindowMetrics.bounds.let { it.width() to it.height() }
+        } else {
+            resources.displayMetrics.let { it.widthPixels to it.heightPixels }
+        }
+
+    private fun hasPermission(p: String) =
+        ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
+
+    private fun dp(v: Int) = (v * density).toInt()
+
+    companion object {
+        const val ACTION_STOP = "dev.claudedrive.action.STOP"
+        private const val CHANNEL = "assistant"
+        private const val NOTIFICATION_ID = 7
+        private const val CONFIRM_TIMEOUT_MS = 15_000L
+        private const val HIDE_CARD_MS = 8_000L
+        private const val DIM_AFTER_MS = 10_000L
+        private const val LONG_PRESS_MS = 700L
+        private val YES_WORDS = setOf("yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go", "confirm", "please", "do")
+        private val NO_WORDS = setOf("no", "nope", "don't", "dont", "cancel", "stop", "not", "never")
+
+        @Volatile
+        var running = false
+            private set
+
+        fun start(context: Context) =
+            ContextCompat.startForegroundService(context, Intent(context, OverlayService::class.java))
+
+        fun stop(context: Context) = context.stopService(Intent(context, OverlayService::class.java))
+    }
+}

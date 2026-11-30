@@ -1,0 +1,121 @@
+package dev.claudedrive
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+class Prefs(context: Context) {
+    private val sp: SharedPreferences =
+        context.applicationContext.getSharedPreferences("claude_drive", Context.MODE_PRIVATE)
+    private val secrets = SecretStore(sp)
+
+    var accessToken: String?
+        get() = secrets.get(KEY_ACCESS_TOKEN)
+        set(value) = secrets.put(KEY_ACCESS_TOKEN, value?.trim()?.takeIf { it.isNotEmpty() })
+
+    var refreshToken: String?
+        get() = secrets.get(KEY_REFRESH_TOKEN)
+        set(value) = secrets.put(KEY_REFRESH_TOKEN, value?.trim()?.takeIf { it.isNotEmpty() })
+
+    var tokenExpiresAt: Long
+        get() = sp.getLong("token_expires_at", 0)
+        set(value) = sp.edit().putLong("token_expires_at", value).apply()
+
+    var oauthCodeVerifier: String?
+        get() = sp.getString("oauth_code_verifier", null)
+        set(value) = sp.edit().putString("oauth_code_verifier", value).apply()
+
+    val isLoggedIn: Boolean
+        get() = !accessToken.isNullOrBlank()
+
+    fun clearAuth() {
+        accessToken = null
+        refreshToken = null
+        tokenExpiresAt = 0
+        oauthCodeVerifier = null
+    }
+
+    var model: String
+        get() = sp.getString("model", MODEL_SONNET) ?: MODEL_SONNET
+        set(value) = sp.edit().putString("model", value).apply()
+
+    var answerLength: String
+        get() = sp.getString("answer_length", LENGTH_SHORT) ?: LENGTH_SHORT
+        set(value) = sp.edit().putString("answer_length", value).apply()
+
+    var orbX: Int
+        get() = sp.getInt("orb_x", -1)
+        set(value) = sp.edit().putInt("orb_x", value).apply()
+
+    var orbY: Int
+        get() = sp.getInt("orb_y", -1)
+        set(value) = sp.edit().putInt("orb_y", value).apply()
+
+    var lastExchange: String
+        get() = sp.getString("last_exchange", "") ?: ""
+        set(value) = sp.edit().putString("last_exchange", value).apply()
+
+    companion object {
+        private const val KEY_ACCESS_TOKEN = "access_token"
+        private const val KEY_REFRESH_TOKEN = "refresh_token"
+        const val MODEL_SONNET = "claude-sonnet-4-5-20250514"
+        const val MODEL_HAIKU = "claude-haiku-4-5-20250514"
+        const val MODEL_OPUS = "claude-opus-4-5-20250514"
+        const val LENGTH_SHORT = "short"
+        const val LENGTH_NORMAL = "normal"
+        const val LENGTH_DETAILED = "detailed"
+    }
+}
+
+/** AES-GCM with a key that never leaves the Android keystore. */
+private class SecretStore(private val sp: SharedPreferences) {
+    private val alias = "claude_drive_secret"
+
+    private fun key(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(alias, null) as? SecretKey)?.let { return it }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build()
+        )
+        return gen.generateKey()
+    }
+
+    fun put(name: String, value: String?) {
+        if (value == null) {
+            sp.edit().remove(name).apply()
+            return
+        }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val ct = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        val stored = b64(cipher.iv) + ":" + b64(ct)
+        sp.edit().putString(name, stored).apply()
+    }
+
+    fun get(name: String): String? {
+        val stored = sp.getString(name, null) ?: return null
+        val parts = stored.split(":")
+        if (parts.size != 2) return null
+        return try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, unb64(parts[0])))
+            String(cipher.doFinal(unb64(parts[1])), Charsets.UTF_8)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun b64(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.NO_WRAP)
+    private fun unb64(s: String) = Base64.decode(s, Base64.NO_WRAP)
+}
