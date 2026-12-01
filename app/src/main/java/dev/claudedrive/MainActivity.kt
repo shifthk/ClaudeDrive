@@ -54,6 +54,12 @@ class MainActivity : AppCompatActivity() {
             VoskModel.download(this)
             refreshModels()
         }
+        b.offlineVoiceDownload.setOnClickListener {
+            OfflineVoice.download(this)
+            refreshModels()
+        }
+        b.voiceButton.setOnClickListener { pickVoice() }
+        b.testVoice.setOnClickListener { testVoice() }
 
         b.signOut.setOnClickListener {
             prefs.clearAuth()
@@ -189,13 +195,56 @@ class MainActivity : AppCompatActivity() {
         b.root.removeCallbacks(modelTick)
         val moonshine = MoonshineModel.state(this)
         val vosk = VoskModel.state(this)
-        showModel(b.moonshineStatus, b.moonshineDownload, "Moonshine", moonshine, MoonshineModel.DESCRIPTION)
-        showModel(b.voskStatus, b.voskDownload, "Vosk", vosk, VoskModel.DESCRIPTION)
-        if (moonshine.isBusy || vosk.isBusy) b.root.postDelayed(modelTick, 500)
+        val voice = OfflineVoice.state(this)
+        showModel(b.moonshineStatus, b.moonshineDownload, "Moonshine offline speech", moonshine, MoonshineModel.DESCRIPTION)
+        showModel(b.voskStatus, b.voskDownload, "Vosk offline speech", vosk, VoskModel.DESCRIPTION)
+        showModel(b.offlineVoiceStatus, b.offlineVoiceDownload, "Offline voice", voice, OfflineVoice.DESCRIPTION)
+        b.voiceButton.text = "Voice: " + when (prefs.voiceEngine) {
+            Prefs.VOICE_OFFLINE -> "Offline voice"
+            Prefs.VOICE_CAR -> "Car's voice"
+            else -> "Automatic"
+        }
+        b.voiceStatus.text = "Car's voice: " + prefs.voiceStatus.ifEmpty { "not checked yet. Tap Test voice." }
+        if (moonshine.isBusy || vosk.isBusy || voice.isBusy) b.root.postDelayed(modelTick, 500)
+    }
+
+    private fun pickVoice() {
+        val keys = listOf(Prefs.VOICE_AUTO, Prefs.VOICE_OFFLINE, Prefs.VOICE_CAR)
+        val labels = arrayOf(
+            "Automatic (car's voice, offline voice if it can't speak)",
+            "Offline voice (works without the car's speech engine)",
+            "Car's voice only",
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Voice")
+            .setSingleChoiceItems(labels, keys.indexOf(prefs.voiceEngine).coerceAtLeast(0)) { dialog, which ->
+                prefs.voiceEngine = keys[which]
+                if (keys[which] == Prefs.VOICE_OFFLINE) OfflineVoice.download(this)
+                dialog.dismiss()
+                refreshModels()
+            }
+            .show()
+    }
+
+    private var testSpeaker: Speaker? = null
+
+    private fun testVoice() {
+        testSpeaker?.shutdown()
+        testSpeaker = Speaker(this, prefs) { refreshModels() }.apply {
+            begin()
+            say("This is Claude Drive. If you can hear me, the voice is working.")
+            finish()
+        }
+        b.root.postDelayed({ refreshModels() }, 1500)
+    }
+
+    override fun onDestroy() {
+        testSpeaker?.shutdown()
+        super.onDestroy()
     }
 
     private fun showModel(status: TextView, button: Button, name: String, state: ModelState, size: String) {
-        status.text = "$name offline speech: " + when (state) {
+        status.text = "$name: " + when (state) {
             ModelState.NotDownloaded -> "not downloaded ($size)"
             is ModelState.Downloading -> "downloading ${state.percent}%"
             ModelState.Unpacking -> "unpacking"

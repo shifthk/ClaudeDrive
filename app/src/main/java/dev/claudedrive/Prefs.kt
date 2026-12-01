@@ -72,6 +72,16 @@ class Prefs(context: Context) {
         get() = sp.getString("last_working_speech_service", null)
         set(value) = sp.edit().putString("last_working_speech_service", value).apply()
 
+    /** Which voice speaks answers: [VOICE_AUTO], [VOICE_OFFLINE] or [VOICE_CAR]. */
+    var voiceEngine: String
+        get() = sp.getString("voice_engine", VOICE_AUTO) ?: VOICE_AUTO
+        set(value) = sp.edit().putString("voice_engine", value).apply()
+
+    /** What the car's speech engine last reported, for the settings screen. */
+    var voiceStatus: String
+        get() = sp.getString("voice_status", "") ?: ""
+        set(value) = sp.edit().putString("voice_status", value).apply()
+
     var lastSpeechError: String
         get() = sp.getString("last_speech_error", "") ?: ""
         set(value) = sp.edit().putString("last_speech_error", value).apply()
@@ -84,6 +94,9 @@ class Prefs(context: Context) {
         const val MODEL_HAIKU = "claude-haiku-4-5"
         const val MODEL_OPUS = "claude-opus-5-5"
         private val MODELS = setOf(MODEL_SONNET, MODEL_HAIKU, MODEL_OPUS)
+        const val VOICE_AUTO = "auto"
+        const val VOICE_OFFLINE = "offline"
+        const val VOICE_CAR = "car"
         const val LENGTH_SHORT = "short"
         const val LENGTH_NORMAL = "normal"
         const val LENGTH_DETAILED = "detailed"

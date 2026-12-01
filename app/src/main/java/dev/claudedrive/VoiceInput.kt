@@ -30,6 +30,8 @@ class VoiceInput(
         fun onPartial(text: String)
         fun onFinal(text: String)
         fun onLevel(rmsDb: Float)
+        /** The driver stopped listening or stayed silent; not an error. */
+        fun onNothingHeard()
         /** [detail] is diagnostic text for the screen, not for speaking. */
         fun onError(message: String, detail: String? = null)
     }
@@ -132,7 +134,7 @@ class VoiceInput(
 
     private fun deliverFinal(text: String?) {
         stop()
-        if (text.isNullOrBlank()) callbacks.onError("I didn't catch that.") else callbacks.onFinal(text)
+        if (text.isNullOrBlank()) callbacks.onNothingHeard() else callbacks.onFinal(text)
     }
 
     private fun handleError(error: Int) {
@@ -148,14 +150,17 @@ class VoiceInput(
             return
         }
 
+        if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+            callbacks.onNothingHeard()
+            return
+        }
+
         val tried = plan.take(attempt + 1).distinct().joinToString("\n") { "• ${describe(it)}" }
         val detail = "Error $error (${errorName(error)}) · language ${Locale.getDefault().toLanguageTag()}\n" +
             "Tried:\n$tried"
         callbacks.onError(
             detail = detail,
             message = when (error) {
-                SpeechRecognizer.ERROR_NO_MATCH,
-                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "I didn't catch that."
                 SpeechRecognizer.ERROR_NETWORK,
                 SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Speech recognition needs a data connection."
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->

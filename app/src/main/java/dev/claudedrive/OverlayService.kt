@@ -107,7 +107,7 @@ class OverlayService : Service() {
         car = CarState(this).also { it.start() }
         agent = ClaudeAgent(prefs, OAuthManager(prefs), car, CarTools(this, car))
         voice = VoiceInput(this, prefs, voiceCallbacks)
-        speaker = Speaker(this) { onSpeechIdle() }
+        speaker = Speaker(this, prefs) { onSpeechIdle() }
         addPanel()
         addOrb()
         setPhase(Phase.IDLE)
@@ -301,6 +301,17 @@ class OverlayService : Service() {
         override fun onFinal(text: String) {
             if (listenMode == ListenMode.CONFIRM) resolveConfirmation(isYes(text))
             else if (phase == Phase.LISTENING) ask(text)
+        }
+
+        override fun onNothingHeard() {
+            if (listenMode == ListenMode.CONFIRM) {
+                resolveConfirmation(false)
+                return
+            }
+            if (phase != Phase.LISTENING) return
+            abandonFocus()
+            setPhase(Phase.IDLE)
+            hidePill()
         }
 
         override fun onError(message: String, detail: String?) {

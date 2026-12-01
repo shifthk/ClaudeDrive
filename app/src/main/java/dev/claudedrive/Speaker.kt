@@ -7,42 +7,51 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Speaks streamed text sentence by sentence, so the first sentence plays while the rest is
- * still arriving. [onIdle] fires on the main thread once [finish] was called and all queued
- * speech has played.
+ * still arriving. Uses the car's speech engine, or the downloaded offline voice when the driver
+ * picked it or (in automatic mode) the car's engine can't speak English or fails.
+ * [onIdle] fires on the main thread once [finish] was called and all queued speech has played.
  */
-class Speaker(context: Context, private val onIdle: () -> Unit) : TextToSpeech.OnInitListener {
+class Speaker(
+    context: Context,
+    private val prefs: Prefs,
+    private val onIdle: () -> Unit,
+) : TextToSpeech.OnInitListener {
+
+    private enum class SystemState { STARTING, READY, UNUSABLE }
+
+    private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
-    private val tts = TextToSpeech(context.applicationContext, this)
+    private val tts = TextToSpeech(app, this)
+    private val offline = OfflineVoicePlayer(app) { utteranceEnded() }
     private val buffer = StringBuilder()
     private val queuedBeforeReady = mutableListOf<String>()
     private val pending = AtomicInteger(0)
     private var counter = 0
 
     @Volatile
-    private var ready = false
+    private var system = SystemState.STARTING
 
     @Volatile
     private var finished = true
 
-    @Volatile
-    private var failed = false
-
     override fun onInit(status: Int) {
         if (status != TextToSpeech.SUCCESS) {
-            // No usable speech engine: answers stay on screen only, and the turn still ends.
-            main.post {
-                failed = true
-                queuedBeforeReady.clear()
-                checkIdle()
-            }
+            main.post { systemFailed("not available (no working speech engine)") }
             return
         }
-        tts.language = Locale.getDefault()
+        val language = listOf(Locale.getDefault(), Locale.US).firstOrNull {
+            tts.setLanguage(it) >= TextToSpeech.LANG_AVAILABLE
+        }
+        if (language == null) {
+            main.post { systemFailed("${engineName()} can't speak English") }
+            return
+        }
         tts.setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ASSISTANT)
@@ -55,15 +64,43 @@ class Speaker(context: Context, private val onIdle: () -> Unit) : TextToSpeech.O
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) = utteranceEnded()
-            override fun onError(utteranceId: String?, errorCode: Int) = utteranceEnded()
+
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                Log.w(TAG, "Car's voice failed with error $errorCode")
+                main.post {
+                    prefs.voiceStatus = "${engineName()}: failed while speaking (error $errorCode)"
+                    // In automatic mode, switch to the offline voice for the rest.
+                    if (prefs.voiceEngine == Prefs.VOICE_AUTO && OfflineVoice.isReady(app)) system = SystemState.UNUSABLE
+                }
+                utteranceEnded()
+            }
+
             override fun onStop(utteranceId: String?, interrupted: Boolean) {}
         })
         main.post {
-            ready = true
-            queuedBeforeReady.forEach { enqueue(it) }
-            queuedBeforeReady.clear()
-            checkIdle()
+            system = SystemState.READY
+            prefs.voiceStatus = "${engineName()}: ready (${language.toLanguageTag()})"
+            flushQueued()
         }
+    }
+
+    private fun systemFailed(reason: String) {
+        Log.w(TAG, "Car's voice $reason")
+        system = SystemState.UNUSABLE
+        prefs.voiceStatus = reason
+        flushQueued()
+    }
+
+    private fun flushQueued() {
+        val queued = queuedBeforeReady.toList()
+        queuedBeforeReady.clear()
+        queued.forEach { speak(it) }
+        checkIdle()
+    }
+
+    private fun engineName(): String {
+        val pkg = tts.defaultEngine ?: return "Car's voice"
+        return tts.engines.firstOrNull { it.name == pkg }?.label ?: pkg
     }
 
     /** Starts a new spoken reply. Call on the main thread. */
@@ -96,28 +133,38 @@ class Speaker(context: Context, private val onIdle: () -> Unit) : TextToSpeech.O
         queuedBeforeReady.clear()
         finished = true
         pending.set(0)
-        if (ready) tts.stop()
+        if (system == SystemState.READY) tts.stop()
+        offline.stop()
     }
 
     fun shutdown() {
         stop()
         tts.shutdown()
+        offline.shutdown()
+    }
+
+    private fun useOffline(): Boolean = OfflineVoice.isReady(app) && when (prefs.voiceEngine) {
+        Prefs.VOICE_OFFLINE -> true
+        Prefs.VOICE_CAR -> false
+        else -> system == SystemState.UNUSABLE
     }
 
     private fun speak(raw: String) {
         val text = clean(raw)
-        if (text.isBlank() || failed) return
-        if (!ready) {
-            queuedBeforeReady += text
-            return
+        if (text.isBlank()) return
+        when {
+            useOffline() -> {
+                pending.incrementAndGet()
+                offline.enqueue(text)
+            }
+            system == SystemState.STARTING -> queuedBeforeReady += text
+            system == SystemState.READY -> {
+                pending.incrementAndGet()
+                val result = tts.speak(text, TextToSpeech.QUEUE_ADD, Bundle(), "u${counter++}")
+                if (result != TextToSpeech.SUCCESS) pending.decrementAndGet()
+            }
+            // No usable voice: the answer stays on screen only, and the turn still ends.
         }
-        enqueue(text)
-    }
-
-    private fun enqueue(text: String) {
-        pending.incrementAndGet()
-        val result = tts.speak(text, TextToSpeech.QUEUE_ADD, Bundle(), "u${counter++}")
-        if (result != TextToSpeech.SUCCESS) pending.decrementAndGet()
     }
 
     private fun utteranceEnded() {
@@ -126,10 +173,11 @@ class Speaker(context: Context, private val onIdle: () -> Unit) : TextToSpeech.O
     }
 
     private fun checkIdle() {
-        if (finished && pending.get() == 0 && (ready || queuedBeforeReady.isEmpty())) onIdle()
+        if (finished && pending.get() == 0 && queuedBeforeReady.isEmpty()) onIdle()
     }
 
     companion object {
+        private const val TAG = "Speaker"
         private val SENTENCE_END = Regex("""[.!?…](?=\s)|\n""")
         private val LINK = Regex("""\[([^\]]+)]\([^)]*\)""")
         private val MARKUP = Regex("""[*_#`>|]+""")

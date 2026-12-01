@@ -205,6 +205,66 @@
                 android:textIsSelectable="true" />
         </LinearLayout>
 
+        <!-- Voice -->
+        <LinearLayout style="@style/Card">
+
+            <TextView
+                style="@style/CardTitle"
+                android:text="Voice" />
+
+            <Button
+                android:id="@+id/voiceButton"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:background="@drawable/bg_btn_outline"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:textAllCaps="false"
+                android:textColor="@color/text"
+                android:textSize="17sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:gravity="center_vertical"
+                android:minHeight="56dp">
+
+                <TextView
+                    android:id="@+id/offlineVoiceStatus"
+                    style="@style/RowLabel" />
+
+                <Button
+                    android:id="@+id/offlineVoiceDownload"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:background="@drawable/bg_btn_outline"
+                    android:paddingStart="20dp"
+                    android:paddingEnd="20dp"
+                    android:textAllCaps="false"
+                    android:textColor="@color/text" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/testVoice"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_btn_outline"
+                android:text="Test voice"
+                android:textAllCaps="false"
+                android:textColor="@color/text"
+                android:textSize="17sp" />
+
+            <TextView
+                android:id="@+id/voiceStatus"
+                style="@style/Muted"
+                android:layout_marginTop="8dp"
+                android:textIsSelectable="true" />
+        </LinearLayout>
+
         <!-- Claude -->
         <LinearLayout style="@style/Card">
 
