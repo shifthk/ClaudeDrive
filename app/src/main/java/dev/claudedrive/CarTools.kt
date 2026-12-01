@@ -181,7 +181,7 @@ class CarTools(private val context: Context, private val car: CarState) {
                 val label = mapsApps(context).firstOrNull { it.packageName == chosen }?.label ?: chosen
                 if (launch(navigationIntent(chosen, dest))) {
                     return@withContext Result(
-                        if (chosen == GOOGLE_MAPS || chosen == WAZE) "Navigation to $dest started in $label."
+                        if (chosen in setOf(GOOGLE_MAPS, WAZE, CAR_MAPS)) "Navigation to $dest started in $label."
                         else "Opened $dest in $label. The driver may need to tap Start."
                     )
                 }
@@ -210,7 +210,7 @@ class CarTools(private val context: Context, private val car: CarState) {
     private fun navigationIntent(packageName: String?, dest: String): Intent {
         val encoded = Uri.encode(dest)
         val uri = when (packageName) {
-            GOOGLE_MAPS -> "google.navigation:q=$encoded"
+            GOOGLE_MAPS, CAR_MAPS -> "google.navigation:q=$encoded"
             WAZE -> "https://waze.com/ul?q=$encoded&navigate=yes"
             else -> "geo:0,0?q=$encoded"
         }
@@ -253,6 +253,8 @@ class CarTools(private val context: Context, private val car: CarState) {
     companion object {
         private const val GOOGLE_MAPS = "com.google.android.apps.maps"
         private const val WAZE = "com.waze"
+        /** Our own floating map (github.com/shifthk/car-maps): starts guidance from a navigation link. */
+        private const val CAR_MAPS = "com.carmaps"
 
         /** Installed apps that accept a destination from other apps. */
         fun mapsApps(context: Context): List<MapsApp> {
