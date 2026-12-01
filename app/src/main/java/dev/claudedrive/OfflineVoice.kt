@@ -1,9 +1,6 @@
 package dev.claudedrive
 
-import ai.moonshine.voice.ModelCache
-import ai.moonshine.voice.ModelSpec
 import ai.moonshine.voice.TextToSpeech
-import ai.moonshine.voice.TranscriberOption
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -17,10 +14,11 @@ import java.util.concurrent.Executors
 /** Downloads and loads Moonshine's offline Kokoro voice, for cars without a usable speech engine. */
 object OfflineVoice {
 
-    const val DESCRIPTION = "about 90 MB"
+    const val DESCRIPTION = "about 45 MB"
     private const val TAG = "OfflineVoice"
     private const val LANGUAGE = "en_us"
-    private const val VOICE = "kokoro_af_alloy"
+    // A Piper voice: Moonshine 0.1.6 can't run its Kokoro voices on Android (an unsupported ONNX operator).
+    private const val VOICE = "piper_en_US-lessac-medium"
     private const val READY_MARKER = "offline-voice.ready"
 
     @Volatile
@@ -42,12 +40,14 @@ object OfflineVoice {
         current = ModelState.Downloading(0)
         Thread({
             current = try {
+                // v1.3 downloaded a Kokoro voice that can't run; free that space (about 84 MB).
+                File(app.noBackupFilesDir, "moonshine-models/tts-en_us/kokoro").deleteRecursively()
                 load(app) { fraction -> current = ModelState.Downloading((fraction * 100).toInt().coerceIn(0, 99)) }
                 marker(app).createNewFile()
                 ModelState.Ready
             } catch (e: Exception) {
                 Log.w(TAG, "Voice download failed", e)
-                ModelState.Failed(if (e is IOException) "download failed, check the data connection" else "download failed: ${e.message}")
+                ModelState.Failed(if (e is IOException) "download failed, check the data connection" else "couldn't load the voice: ${e.message}")
             }
         }, "offline-voice-download").start()
     }
@@ -56,11 +56,9 @@ object OfflineVoice {
     @Synchronized
     fun load(context: Context, onProgress: (Float) -> Unit = {}): TextToSpeech {
         tts?.let { return it }
-        val g2pRoot = ModelCache.directoryFor(context, ModelSpec.tts(LANGUAGE, null), null)
         return TextToSpeech(context.applicationContext)
             .language(LANGUAGE)
             .voice(VOICE)
-            .options(listOf(TranscriberOption("g2p_root", g2pRoot.absolutePath)))
             .onProgress { fraction, _ -> onProgress(fraction) }
             .apply { load() }
             .onProgress { _, _ -> }
