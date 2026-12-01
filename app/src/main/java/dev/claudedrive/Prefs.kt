@@ -101,7 +101,15 @@ class Prefs(context: Context) {
         get() = sp.getString("navigation_app", null)
         set(value) = sp.edit().putString("navigation_app", value).apply()
 
+    /** When the microphone reopens after an answer: [FOLLOW_ALWAYS], [FOLLOW_QUESTIONS] or [FOLLOW_OFF]. */
+    var followUp: String
+        get() = sp.getString("follow_up", FOLLOW_ALWAYS) ?: FOLLOW_ALWAYS
+        set(value) = sp.edit().putString("follow_up", value).apply()
+
     companion object {
+        const val FOLLOW_ALWAYS = "always"
+        const val FOLLOW_QUESTIONS = "questions"
+        const val FOLLOW_OFF = "off"
         private const val KEY_ACCESS_TOKEN = "access_token"
         private const val KEY_REFRESH_TOKEN = "refresh_token"
         const val MODEL_SONNET = "claude-sonnet-5-5"

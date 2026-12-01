@@ -50,7 +50,7 @@ import kotlin.math.max
 class OverlayService : Service() {
 
     private enum class Phase { IDLE, LISTENING, THINKING, SPEAKING, CONFIRMING }
-    private enum class ListenMode { QUESTION, CONFIRM }
+    private enum class ListenMode { QUESTION, FOLLOW_UP, CONFIRM }
 
     private lateinit var wm: WindowManager
     private lateinit var prefs: Prefs
@@ -73,6 +73,9 @@ class OverlayService : Service() {
     private var confirmation: CompletableDeferred<Boolean>? = null
     private var answerSegmentFresh = true
     private val reply = StringBuilder()
+    /** The current turn ended with a real answer (not an error), so a follow-up makes sense. */
+    private var answeredOk = false
+    private var heardFollowUp = false
 
     private val density by lazy { resources.displayMetrics.density }
     private val orbSize by lazy { dp(120) }
@@ -95,6 +98,12 @@ class OverlayService : Service() {
         refreshPanel()
     }
     private val dimOrb = Runnable { if (phase == Phase.IDLE) orb.dimmed = true }
+    private val followUpTimeout = Runnable {
+        if (phase == Phase.LISTENING && listenMode == ListenMode.FOLLOW_UP && !heardFollowUp) {
+            voice.stop()
+            finishTurn()
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -105,7 +114,7 @@ class OverlayService : Service() {
         wm = getSystemService(WindowManager::class.java)
         prefs = Prefs(this)
         car = CarState(this).also { it.start() }
-        agent = ClaudeAgent(prefs, OAuthManager(prefs), car, CarTools(this, car))
+        agent = ClaudeAgent(prefs, OAuthManager(prefs), car, CarTools(this, car), Memory(this))
         voice = VoiceInput(this, prefs, voiceCallbacks)
         speaker = Speaker(this, prefs) { onSpeechIdle() }
         addPanel()
@@ -152,6 +161,7 @@ class OverlayService : Service() {
     }
 
     private fun startListening() {
+        main.removeCallbacks(followUpTimeout)
         main.removeCallbacks(hideCard)
         ui.answerCard.isVisible = false
         when {
@@ -172,8 +182,10 @@ class OverlayService : Service() {
 
     private fun ask(question: String) {
         val id = ++turnId
+        main.removeCallbacks(followUpTimeout)
         setPhase(Phase.THINKING)
         showPill("“$question”", listening = false)
+        answeredOk = false
         answerSegmentFresh = true
         reply.clear()
         speaker.begin()
@@ -202,10 +214,12 @@ class OverlayService : Service() {
 
             override fun onDone(fullText: String) = onMain(id) {
                 prefs.lastExchange = "You: $question\n\nClaude: ${fullText.trim()}"
+                answeredOk = fullText.isNotBlank()
                 if (fullText.isBlank()) finishTurn() else speaker.finish()
             }
 
             override fun onError(message: String) = onMain(id) {
+                answeredOk = false
                 hidePill()
                 setPhase(Phase.SPEAKING)
                 showCard(message, "")
@@ -243,7 +257,7 @@ class OverlayService : Service() {
 
     private fun onSpeechIdle() {
         when (phase) {
-            Phase.SPEAKING -> finishTurn()
+            Phase.SPEAKING -> if (wantsFollowUp()) startFollowUp() else finishTurn()
             Phase.CONFIRMING -> if (confirmation?.isActive == true) {
                 listenMode = ListenMode.CONFIRM
                 orb.state = OrbView.State.LISTENING
@@ -254,7 +268,28 @@ class OverlayService : Service() {
         }
     }
 
+    private fun wantsFollowUp(): Boolean {
+        if (!answeredOk || !voice.isAvailable() || !hasPermission(Manifest.permission.RECORD_AUDIO)) return false
+        return when (prefs.followUp) {
+            Prefs.FOLLOW_ALWAYS -> true
+            Prefs.FOLLOW_QUESTIONS -> reply.trim().endsWith("?")
+            else -> false
+        }
+    }
+
+    /** Reopens the microphone briefly so the driver can reply without tapping. */
+    private fun startFollowUp() {
+        answeredOk = false
+        heardFollowUp = false
+        listenMode = ListenMode.FOLLOW_UP
+        setPhase(Phase.LISTENING)
+        showPill(getString(R.string.follow_up), listening = true)
+        voice.start()
+        main.postDelayed(followUpTimeout, FOLLOW_UP_MS)
+    }
+
     private fun finishTurn() {
+        main.removeCallbacks(followUpTimeout)
         setPhase(Phase.IDLE)
         hidePill()
         abandonFocus()
@@ -263,6 +298,7 @@ class OverlayService : Service() {
 
     private fun cancelTurn() {
         turnId++
+        main.removeCallbacks(followUpTimeout)
         confirmation?.complete(false)
         confirmation = null
         turnJob?.cancel()
@@ -290,7 +326,9 @@ class OverlayService : Service() {
 
     private val voiceCallbacks = object : VoiceInput.Callbacks {
         override fun onPartial(text: String) {
-            if (listenMode == ListenMode.QUESTION && phase == Phase.LISTENING) ui.pillText.text = text
+            if (listenMode == ListenMode.CONFIRM || phase != Phase.LISTENING || text.isBlank()) return
+            heardFollowUp = true
+            ui.pillText.text = text
         }
 
         override fun onLevel(rmsDb: Float) {
@@ -299,8 +337,12 @@ class OverlayService : Service() {
         }
 
         override fun onFinal(text: String) {
-            if (listenMode == ListenMode.CONFIRM) resolveConfirmation(isYes(text))
-            else if (phase == Phase.LISTENING) ask(text)
+            when {
+                listenMode == ListenMode.CONFIRM -> resolveConfirmation(isYes(text))
+                phase != Phase.LISTENING -> Unit
+                listenMode == ListenMode.FOLLOW_UP && isDismissal(text) -> finishTurn()
+                else -> ask(text)
+            }
         }
 
         override fun onNothingHeard() {
@@ -309,6 +351,7 @@ class OverlayService : Service() {
                 return
             }
             if (phase != Phase.LISTENING) return
+            if (listenMode == ListenMode.FOLLOW_UP) return finishTurn()
             abandonFocus()
             setPhase(Phase.IDLE)
             hidePill()
@@ -324,6 +367,8 @@ class OverlayService : Service() {
                 return
             }
             if (phase != Phase.LISTENING) return
+            // A failed follow-up isn't worth interrupting the driver for; the error is saved above.
+            if (listenMode == ListenMode.FOLLOW_UP) return finishTurn()
             abandonFocus()
             notice(message, detail)
         }
@@ -605,6 +650,19 @@ class OverlayService : Service() {
         private const val ERROR_CARD_MS = 30_000L
         private const val DIM_AFTER_MS = 10_000L
         private const val LONG_PRESS_MS = 700L
+        private const val FOLLOW_UP_MS = 7_000L
+        // Words that end a conversation, and words that may accompany them ("no that's all thanks").
+        private val SIGN_OFFS = setOf(
+            "thanks", "thank", "cheers", "ta", "no", "nope", "nah", "all", "nothing", "stop", "cancel",
+            "bye", "goodbye", "good", "fine", "ok", "okay", "great", "perfect", "done",
+        )
+        private val FILLERS = setOf("you", "that's", "that", "is", "it", "i'm", "im", "i", "am", "mate", "claude", "for", "now", "else", "much", "very", "so")
+
+        /** "Thanks", "no", "that's all" and the like end the conversation instead of asking Claude. */
+        internal fun isDismissal(text: String): Boolean {
+            val words = text.lowercase().replace('’', '\'').split(Regex("""[^\p{L}']+""")).filter { it.isNotEmpty() }
+            return words.isNotEmpty() && words.any { it in SIGN_OFFS } && words.all { it in SIGN_OFFS || it in FILLERS }
+        }
         private val YES_WORDS = setOf("yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go", "confirm", "please", "do")
         private val NO_WORDS = setOf("no", "nope", "don't", "dont", "cancel", "stop", "not", "never")
 

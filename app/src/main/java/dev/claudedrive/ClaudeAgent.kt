@@ -31,6 +31,7 @@ class ClaudeAgent(
     private val oauth: OAuthManager,
     private val car: CarState,
     private val tools: CarTools,
+    private val memory: Memory,
 ) {
     interface Listener {
         fun onToolStarted(label: String)
@@ -445,7 +446,8 @@ class ClaudeAgent(
             Prefs.LENGTH_NORMAL -> "Answer in up to four spoken sentences."
             else -> "Answer in one or two short spoken sentences."
         }
-        return "Car context: ${parts.joinToString("; ")}. $lengthRule"
+        val memoryNote = memory.promptNote()?.let { " $it" }.orEmpty()
+        return "Car context: ${parts.joinToString("; ")}. $lengthRule$memoryNote"
     }
 
     private fun userMessage(text: String) =
@@ -489,6 +491,9 @@ class ClaudeAgent(
             - Starting navigation asks the driver to confirm. If they decline, acknowledge it in a few words.
             - You can't control driving, braking, steering, locks, windows or driver-assistance features. If asked, say so briefly.
             - If you don't know something, say so in one sentence.
+            - When the driver names a saved place ("take me home"), navigate to its saved address. If they ask for a place that isn't saved, ask for the address, or offer to save where the car is now.
+            - Confirm saving or forgetting in a few words.
+            - The microphone reopens briefly after you answer, so don't end with "anything else?".
         """.trimIndent()
 
         private val SEARCH_PROMPT = """

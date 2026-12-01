@@ -9,6 +9,8 @@ import android.os.Bundle
 import android.provider.Settings
 import android.speech.SpeechRecognizer
 import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -60,6 +62,9 @@ class MainActivity : AppCompatActivity() {
         }
         b.voiceButton.setOnClickListener { pickVoice() }
         b.navigationButton.setOnClickListener { pickNavigationApp() }
+        b.followUpButton.setOnClickListener { pickFollowUp() }
+        b.addPlace.setOnClickListener { addPlace() }
+        b.removeMemory.setOnClickListener { removeMemory() }
         b.webSearch.isChecked = prefs.webSearch
         b.webSearch.setOnCheckedChangeListener { _, on ->
             if (on != prefs.webSearch) {
@@ -246,6 +251,74 @@ class MainActivity : AppCompatActivity() {
         val chosen = prefs.navigationApp
         val label = chosen?.let { p -> CarTools.mapsApps(this).firstOrNull { it.packageName == p }?.label ?: p }
         b.navigationButton.text = "Navigation app: ${label ?: "Automatic"}"
+        b.followUpButton.text = "After an answer: " + when (prefs.followUp) {
+            Prefs.FOLLOW_QUESTIONS -> "listen if Claude asks something"
+            Prefs.FOLLOW_OFF -> "stop listening"
+            else -> "listen for a follow-up"
+        }
+        val memory = Memory(this)
+        val lines = memory.places.map { "📍 ${it.name}: ${it.address}" } + memory.notes.map { "• $it" }
+        b.memoryList.text = lines.joinToString("\n").ifEmpty { "Nothing saved yet." }
+        b.removeMemory.isEnabled = lines.isNotEmpty()
+        b.removeMemory.alpha = if (lines.isNotEmpty()) 1f else 0.55f
+    }
+
+    private fun pickFollowUp() {
+        val keys = listOf(Prefs.FOLLOW_ALWAYS, Prefs.FOLLOW_QUESTIONS, Prefs.FOLLOW_OFF)
+        val labels = arrayOf(
+            "Listen for a follow-up (say \"thanks\" or nothing to finish)",
+            "Listen only when Claude asks a question",
+            "Stop listening; tap to ask again",
+        )
+        AlertDialog.Builder(this)
+            .setTitle("After an answer")
+            .setSingleChoiceItems(labels, keys.indexOf(prefs.followUp).coerceAtLeast(0)) { dialog, which ->
+                prefs.followUp = keys[which]
+                dialog.dismiss()
+                refreshClaude()
+            }
+            .show()
+    }
+
+    private fun addPlace() {
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val name = EditText(this).apply { hint = "Name, e.g. home"; setSingleLine() }
+        val address = EditText(this).apply { hint = "Address with town"; setSingleLine() }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            addView(name)
+            addView(address)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Add place")
+            .setView(form)
+            .setPositiveButton("Save") { _, _ ->
+                val n = name.text.toString().trim()
+                val a = address.text.toString().trim()
+                if (n.isNotEmpty() && a.isNotEmpty()) Memory(this).savePlace(n, a)
+                refreshClaude()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun removeMemory() {
+        val memory = Memory(this)
+        val places = memory.places
+        val notes = memory.notes
+        val labels = (places.map { "${it.name}: ${it.address}" } + notes).toTypedArray()
+        val picked = BooleanArray(labels.size)
+        AlertDialog.Builder(this)
+            .setTitle("Remove")
+            .setMultiChoiceItems(labels, picked) { _, which, on -> picked[which] = on }
+            .setPositiveButton("Remove") { _, _ ->
+                places.forEachIndexed { i, p -> if (picked[i]) memory.removePlace(p) }
+                notes.forEachIndexed { i, n -> if (picked[places.size + i]) memory.removeNote(n) }
+                refreshClaude()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun pickNavigationApp() {

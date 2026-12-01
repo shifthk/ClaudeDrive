@@ -9,6 +9,7 @@
     <string name="orb_stop">Stop Claude</string>
     <string name="close_answer">Close answer</string>
     <string name="listening">Listening…</string>
+    <string name="follow_up">Still listening. Say \"thanks\" to finish.</string>
     <string name="yes">Yes</string>
     <string name="no">No</string>
 </resources>

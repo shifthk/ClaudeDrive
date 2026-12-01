@@ -16,6 +16,8 @@ import kotlin.math.roundToInt
 
 class CarTools(private val context: Context, private val car: CarState) {
 
+    private val memory = Memory(context)
+
     data class Result(val content: String, val isError: Boolean = false)
 
     fun anthropicDefinitions(): JSONArray {
@@ -42,6 +44,32 @@ class CarTools(private val context: Context, private val car: CarState) {
             required = JSONArray().put("destination"),
         ))
         tools.put(anthropicTool(
+            name = SAVE_PLACE,
+            description = "Save a place under a name such as home, work or gym, so the driver can later say " +
+                "\"take me home\". Replaces a place with the same name. To save where the car is now, " +
+                "call get_location first and use the street address, or the coordinates as \"lat,lng\".",
+            properties = JSONObject()
+                .put("name", JSONObject().put("type", "string").put("description", "Short name, e.g. \"home\""))
+                .put("address", JSONObject().put("type", "string")
+                    .put("description", "Full address with town, or \"lat,lng\"")),
+            required = JSONArray().put("name").put("address"),
+        ))
+        tools.put(anthropicTool(
+            name = REMEMBER,
+            description = "Remember something the driver asked you to keep for future drives, such as a " +
+                "preference (\"I prefer Tesla superchargers\"). Only use this when the driver asks you to remember.",
+            properties = JSONObject().put("fact", JSONObject().put("type", "string")
+                .put("description", "One short sentence")),
+            required = JSONArray().put("fact"),
+        ))
+        tools.put(anthropicTool(
+            name = FORGET,
+            description = "Delete a saved place or remembered fact the driver asks you to forget.",
+            properties = JSONObject().put("item", JSONObject().put("type", "string")
+                .put("description", "The place name, or words from the fact")),
+            required = JSONArray().put("item"),
+        ))
+        tools.put(anthropicTool(
             name = CONTROL_MEDIA,
             description = "Control whichever media app is currently playing.",
             properties = JSONObject().put("action", JSONObject()
@@ -57,6 +85,7 @@ class CarTools(private val context: Context, private val car: CarState) {
         GET_LOCATION -> "Location"
         START_NAVIGATION -> "Navigation"
         CONTROL_MEDIA -> "Media"
+        SAVE_PLACE, REMEMBER, FORGET -> "Memory"
         else -> toolName
     }
 
@@ -74,6 +103,30 @@ class CarTools(private val context: Context, private val car: CarState) {
             } else {
                 navigate(dest, confirm)
             }
+        }
+        SAVE_PLACE -> {
+            val placeName = (input["name"] as? String)?.trim()
+            val address = (input["address"] as? String)?.trim()
+            if (placeName.isNullOrEmpty() || address.isNullOrEmpty()) {
+                Result("name and address are both required", isError = true)
+            } else {
+                memory.savePlace(placeName, address)
+                Result("Saved $placeName as $address.")
+            }
+        }
+        REMEMBER -> {
+            val fact = (input["fact"] as? String)?.trim()
+            if (fact.isNullOrEmpty()) {
+                Result("fact is required", isError = true)
+            } else {
+                memory.remember(fact)
+                Result("Remembered.")
+            }
+        }
+        FORGET -> {
+            val gone = memory.forget(input["item"] as? String ?: "")
+            if (gone.isEmpty()) Result("Nothing saved matches that.")
+            else Result("Forgot: ${gone.joinToString("; ")}.")
         }
         CONTROL_MEDIA -> {
             val action = input["action"] as? String
@@ -216,5 +269,8 @@ class CarTools(private val context: Context, private val car: CarState) {
         const val GET_LOCATION = "get_location"
         const val START_NAVIGATION = "start_navigation"
         const val CONTROL_MEDIA = "control_media"
+        const val SAVE_PLACE = "save_place"
+        const val REMEMBER = "remember"
+        const val FORGET = "forget"
     }
 }
