@@ -6,6 +6,7 @@ import android.content.Intent
 import android.media.AudioManager
 import android.net.Uri
 import android.os.SystemClock
+import android.util.Log
 import android.view.KeyEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -121,25 +122,46 @@ class CarTools(private val context: Context, private val car: CarState) {
         if (!confirm("Start navigation to $dest?")) {
             return Result("The driver declined. Navigation was not started.")
         }
-        val encoded = Uri.encode(dest)
-        val maps = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=$encoded"))
-            .setPackage("com.google.android.apps.maps")
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val generic = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$encoded"))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val chosen = Prefs(context).navigationApp
         return withContext(Dispatchers.Main) {
-            try {
-                context.startActivity(maps)
-                Result("Navigation to $dest started in Google Maps.")
-            } catch (_: ActivityNotFoundException) {
-                try {
-                    context.startActivity(generic)
-                    Result("Opened $dest in the car's maps app. The driver may need to tap Start.")
-                } catch (_: ActivityNotFoundException) {
-                    Result("No maps app on this car accepts a destination from other apps.", isError = true)
+            if (chosen != null) {
+                val label = mapsApps(context).firstOrNull { it.packageName == chosen }?.label ?: chosen
+                if (launch(navigationIntent(chosen, dest))) {
+                    return@withContext Result(
+                        if (chosen == GOOGLE_MAPS || chosen == WAZE) "Navigation to $dest started in $label."
+                        else "Opened $dest in $label. The driver may need to tap Start."
+                    )
                 }
+                Log.w("CarTools", "Chosen maps app $chosen didn't open; using the default")
+            }
+            when {
+                launch(navigationIntent(GOOGLE_MAPS, dest)) -> Result("Navigation to $dest started in Google Maps.")
+                launch(navigationIntent(null, dest)) ->
+                    Result("Opened $dest in the car's maps app. The driver may need to tap Start.")
+                else -> Result("No maps app on this car accepts a destination from other apps.", isError = true)
             }
         }
+    }
+
+    private fun launch(intent: Intent): Boolean = try {
+        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (e: SecurityException) {
+        Log.w("CarTools", "Not allowed to open ${intent.`package`}", e)
+        false
+    }
+
+    /** Starts guidance directly in apps whose link format allows it; others open the destination. */
+    private fun navigationIntent(packageName: String?, dest: String): Intent {
+        val encoded = Uri.encode(dest)
+        val uri = when (packageName) {
+            GOOGLE_MAPS -> "google.navigation:q=$encoded"
+            WAZE -> "https://waze.com/ul?q=$encoded&navigate=yes"
+            else -> "geo:0,0?q=$encoded"
+        }
+        return Intent(Intent.ACTION_VIEW, Uri.parse(uri)).apply { packageName?.let(::setPackage) }
     }
 
     private fun media(action: String): Result {
@@ -173,7 +195,23 @@ class CarTools(private val context: Context, private val car: CarState) {
         }
     }
 
+    data class MapsApp(val packageName: String, val label: String)
+
     companion object {
+        private const val GOOGLE_MAPS = "com.google.android.apps.maps"
+        private const val WAZE = "com.waze"
+
+        /** Installed apps that accept a destination from other apps. */
+        fun mapsApps(context: Context): List<MapsApp> {
+            val pm = context.packageManager
+            return listOf("geo:0,0?q=Sydney", "google.navigation:q=Sydney")
+                .flatMap { pm.queryIntentActivities(Intent(Intent.ACTION_VIEW, Uri.parse(it)), 0) }
+                .distinctBy { it.activityInfo.packageName }
+                .filter { it.activityInfo.packageName != context.packageName }
+                .map { MapsApp(it.activityInfo.packageName, it.activityInfo.applicationInfo.loadLabel(pm).toString()) }
+                .sortedBy { it.label.lowercase() }
+        }
+
         const val GET_VEHICLE_STATUS = "get_vehicle_status"
         const val GET_LOCATION = "get_location"
         const val START_NAVIGATION = "start_navigation"

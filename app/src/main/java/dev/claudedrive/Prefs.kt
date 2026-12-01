@@ -86,6 +86,21 @@ class Prefs(context: Context) {
         get() = sp.getString("last_speech_error", "") ?: ""
         set(value) = sp.edit().putString("last_speech_error", value).apply()
 
+    /** Whether Claude may search the web. Turned off automatically if Claude refuses the search tool. */
+    var webSearch: Boolean
+        get() = sp.getBoolean("web_search", true)
+        set(value) = sp.edit().putBoolean("web_search", value).apply()
+
+    /** Why web search was last turned off or what it last did, for the settings screen. */
+    var webSearchNote: String
+        get() = sp.getString("web_search_note", "") ?: ""
+        set(value) = sp.edit().putString("web_search_note", value).apply()
+
+    /** Package of the maps app navigation opens in; null means automatic. */
+    var navigationApp: String?
+        get() = sp.getString("navigation_app", null)
+        set(value) = sp.edit().putString("navigation_app", value).apply()
+
     companion object {
         private const val KEY_ACCESS_TOKEN = "access_token"
         private const val KEY_REFRESH_TOKEN = "refresh_token"

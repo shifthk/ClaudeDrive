@@ -59,6 +59,15 @@ class MainActivity : AppCompatActivity() {
             refreshModels()
         }
         b.voiceButton.setOnClickListener { pickVoice() }
+        b.navigationButton.setOnClickListener { pickNavigationApp() }
+        b.webSearch.isChecked = prefs.webSearch
+        b.webSearch.setOnCheckedChangeListener { _, on ->
+            if (on != prefs.webSearch) {
+                prefs.webSearch = on
+                prefs.webSearchNote = ""
+            }
+            refreshClaude()
+        }
         b.testVoice.setOnClickListener { testVoice() }
 
         b.signOut.setOnClickListener {
@@ -164,6 +173,7 @@ class MainActivity : AppCompatActivity() {
             "Last speech error:\n$lastError"
 
         b.accountStatus.text = if (prefs.isLoggedIn) "Signed in to Claude." else "Not signed in."
+        refreshClaude()
         b.lastExchange.text = prefs.lastExchange.ifEmpty { "Nothing yet. Tap the floating button and ask something." }
     }
 
@@ -222,6 +232,32 @@ class MainActivity : AppCompatActivity() {
                 if (keys[which] == Prefs.VOICE_OFFLINE) OfflineVoice.download(this)
                 dialog.dismiss()
                 refreshModels()
+            }
+            .show()
+    }
+
+    /** Web search and navigation settings, which the assistant can change while this screen is closed. */
+    private fun refreshClaude() {
+        b.webSearch.isChecked = prefs.webSearch
+        b.webSearchStatus.text = prefs.webSearchNote.ifEmpty {
+            if (prefs.webSearch) "Claude can look up news, weather, opening hours and other current information."
+            else "Off. Claude answers from what it already knows."
+        }
+        val chosen = prefs.navigationApp
+        val label = chosen?.let { p -> CarTools.mapsApps(this).firstOrNull { it.packageName == p }?.label ?: p }
+        b.navigationButton.text = "Navigation app: ${label ?: "Automatic"}"
+    }
+
+    private fun pickNavigationApp() {
+        val apps = CarTools.mapsApps(this)
+        val keys = listOf(null) + apps.map { it.packageName }
+        val labels = listOf("Automatic (Google Maps, otherwise the car's maps app)") + apps.map { it.label }
+        AlertDialog.Builder(this)
+            .setTitle(if (apps.isEmpty()) "No maps apps accept destinations" else "Navigation app")
+            .setSingleChoiceItems(labels.toTypedArray(), keys.indexOf(prefs.navigationApp).coerceAtLeast(0)) { dialog, which ->
+                prefs.navigationApp = keys[which]
+                dialog.dismiss()
+                refreshClaude()
             }
             .show()
     }

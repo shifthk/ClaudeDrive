@@ -369,6 +369,40 @@
             <TextView
                 style="@style/Muted"
                 android:text="While the car is moving, answers stay short whatever you pick." />
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/webSearch"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:layout_marginTop="20dp"
+                android:text="Web search"
+                android:textColor="@color/text"
+                android:textSize="17sp" />
+
+            <TextView
+                android:id="@+id/webSearchStatus"
+                style="@style/Muted"
+                android:textIsSelectable="true" />
+
+            <TextView
+                style="@style/RowLabel"
+                android:layout_width="match_parent"
+                android:layout_marginTop="20dp"
+                android:text="Navigation" />
+
+            <Button
+                android:id="@+id/navigationButton"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/bg_btn_outline"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:textAllCaps="false"
+                android:textColor="@color/text"
+                android:textSize="17sp" />
         </LinearLayout>
 
         <!-- Last exchange -->

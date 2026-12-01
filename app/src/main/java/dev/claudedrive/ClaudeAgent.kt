@@ -18,6 +18,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.IOException
+import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -76,14 +77,15 @@ class ClaudeAgent(
                             listener.onError("That took too many steps. Try asking a simpler question.")
                             return@withLock
                         }
-                        val result = streamRequest(token, job, spoken, listener)
+                        val result = requestWithSearchFallback(token, job, spoken, listener)
                         history.add(result.assistantMessage)
                         when {
                             result.toolUseBlocks.isNotEmpty() -> {
                                 val toolResultMsg = runTools(result.toolUseBlocks, listener, confirm)
                                 history.add(toolResultMsg)
                             }
-                            result.stopReason == "max_tokens" -> break
+                            // The server paused a long web search; sending the history again resumes it.
+                            result.stopReason == "pause_turn" -> continue
                             else -> break
                         }
                     }
@@ -149,19 +151,48 @@ class ClaudeAgent(
         }
     }
 
-    private fun streamRequest(
+    /**
+     * Sends the request with web search when it's on. If Claude refuses the request and the same
+     * request without search works, the subscription doesn't allow search: turn it off and say why.
+     */
+    private fun requestWithSearchFallback(
         token: String,
         job: kotlinx.coroutines.Job,
         spoken: StringBuilder,
         listener: Listener,
     ): StreamResult {
-        val messages = JSONArray().apply { history.forEach { put(it) } }
+        if (!prefs.webSearch) return streamRequest(token, job, spoken, listener, search = false)
+        return try {
+            streamRequest(token, job, spoken, listener, search = true)
+        } catch (e: ApiError) {
+            if (e.code !in SEARCH_REFUSAL_CODES || spoken.isNotEmpty()) throw e
+            Log.w(TAG, "Request with web search refused (${e.code}); retrying without it")
+            streamRequest(token, job, spoken, listener, search = false).also {
+                prefs.webSearch = false
+                prefs.webSearchNote = "Turned off on ${timestamp()}: Claude refused it (error ${e.code}). " +
+                    "Turn it on to try again."
+            }
+        }
+    }
+
+    private fun streamRequest(
+        token: String,
+        job: kotlinx.coroutines.Job,
+        spoken: StringBuilder,
+        listener: Listener,
+        search: Boolean,
+    ): StreamResult {
+        val messages = JSONArray().apply {
+            history.forEach { put(if (search) it else withoutSearchBlocks(it)) }
+        }
+        val toolList = tools.anthropicDefinitions()
+        if (search) toolList.put(webSearchTool())
         val body = JSONObject().apply {
             put("model", prefs.model)
             put("max_tokens", 4096)
-            put("system", SYSTEM_PROMPT + "\n\n" + contextNote())
+            put("system", SYSTEM_PROMPT + (if (search) "\n" + SEARCH_PROMPT else "") + "\n\n" + contextNote())
             put("messages", messages)
-            put("tools", tools.anthropicDefinitions())
+            put("tools", toolList)
             put("stream", true)
         }
         val request = Request.Builder()
@@ -193,12 +224,37 @@ class ClaudeAgent(
         }
     }
 
+    /** Anthropic's server-side search. Haiku 4.5 only supports the basic version. */
+    private fun webSearchTool() = JSONObject().apply {
+        put("type", if (prefs.model == Prefs.MODEL_HAIKU) "web_search_20250305" else "web_search_20260209")
+        put("name", "web_search")
+        put("max_uses", 3)
+        put("user_location", JSONObject().put("type", "approximate").put("timezone", ZoneId.systemDefault().id))
+    }
+
+    /** A copy of [message] without web search blocks, for requests sent without the search tool. */
+    private fun withoutSearchBlocks(message: JSONObject): JSONObject {
+        val content = message.optJSONArray("content") ?: return message
+        val kept = JSONArray()
+        for (i in 0 until content.length()) {
+            val block = content.getJSONObject(i)
+            if (block.optString("type") !in SEARCH_BLOCK_TYPES) kept.put(block)
+        }
+        if (kept.length() == 0) kept.put(JSONObject().put("type", "text").put("text", "(searched the web)"))
+        return JSONObject().put("role", message.getString("role")).put("content", kept)
+    }
+
+    private fun timestamp(): String =
+        ZonedDateTime.now().format(DateTimeFormatter.ofPattern("d MMM, HH:mm", Locale.getDefault()))
+
     private data class ContentBlock(
         val type: String,
         val text: StringBuilder = StringBuilder(),
         var id: String = "",
         var name: String = "",
         val inputJson: StringBuilder = StringBuilder(),
+        /** A server tool result, sent back to the API exactly as received. */
+        var raw: JSONObject? = null,
     )
 
     private data class StreamResult(
@@ -232,10 +288,21 @@ class ClaudeAgent(
                             val block = json.getJSONObject("content_block")
                             val blockType = block.getString("type")
                             val cb = ContentBlock(type = blockType)
-                            if (blockType == "tool_use") {
-                                cb.id = block.getString("id")
-                                cb.name = block.getString("name")
-                                listener.onToolStarted(tools.label(cb.name))
+                            when (blockType) {
+                                "tool_use" -> {
+                                    cb.id = block.getString("id")
+                                    cb.name = block.getString("name")
+                                    listener.onToolStarted(tools.label(cb.name))
+                                }
+                                "server_tool_use" -> {
+                                    cb.id = block.getString("id")
+                                    cb.name = block.getString("name")
+                                    listener.onToolStarted("Web search")
+                                }
+                                "web_search_tool_result" -> {
+                                    cb.raw = block
+                                    noteSearchResult(block)
+                                }
                             }
                             blocks[index] = cb
                         }
@@ -289,6 +356,18 @@ class ClaudeAgent(
                     })
                     toolUseBlocks.add(block)
                 }
+                "server_tool_use" -> {
+                    val input = try {
+                        JSONObject(block.inputJson.toString())
+                    } catch (_: Exception) { JSONObject() }
+                    contentArray.put(JSONObject().apply {
+                        put("type", "server_tool_use")
+                        put("id", block.id)
+                        put("name", block.name)
+                        put("input", input)
+                    })
+                }
+                else -> block.raw?.let { contentArray.put(it) }
             }
         }
 
@@ -298,6 +377,16 @@ class ClaudeAgent(
         }
 
         return StreamResult(assistantMsg, toolUseBlocks, stopReason)
+    }
+
+    /** Records whether the last search worked, for the settings screen. */
+    private fun noteSearchResult(block: JSONObject) {
+        val error = block.optJSONObject("content")?.optString("error_code").orEmpty()
+        prefs.webSearchNote = if (error.isNotEmpty()) {
+            "Last search failed on ${timestamp()} ($error)."
+        } else {
+            "Last search worked on ${timestamp()}."
+        }
     }
 
     private suspend fun runTools(
@@ -401,5 +490,15 @@ class ClaudeAgent(
             - You can't control driving, braking, steering, locks, windows or driver-assistance features. If asked, say so briefly.
             - If you don't know something, say so in one sentence.
         """.trimIndent()
+
+        private val SEARCH_PROMPT = """
+            - You can search the web. Search for anything current or that you aren't sure of: news, weather, traffic, opening hours, prices, sports results, businesses and distances between places.
+            - For anything near the car, call get_location first and include the town in your search.
+            - Give the answer itself. Don't read out web addresses, and name a source only if the driver asks.
+        """.trimIndent()
+
+        // Codes Claude's API has used to refuse a request it won't serve on a subscription.
+        private val SEARCH_REFUSAL_CODES = setOf(400, 403, 429)
+        private val SEARCH_BLOCK_TYPES = setOf("server_tool_use", "web_search_tool_result")
     }
 }
