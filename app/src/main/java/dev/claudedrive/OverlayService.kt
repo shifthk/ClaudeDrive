@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
@@ -15,6 +16,7 @@ import android.graphics.PixelFormat
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -58,6 +60,7 @@ class OverlayService : Service() {
     private lateinit var agent: ClaudeAgent
     private lateinit var voice: VoiceInput
     private lateinit var speaker: Speaker
+    private lateinit var wake: WakeWord
     private lateinit var orb: OrbView
     private lateinit var ui: OverlayPanelBinding
     private lateinit var themed: Context
@@ -98,6 +101,14 @@ class OverlayService : Service() {
         refreshPanel()
     }
     private val dimOrb = Runnable { if (phase == Phase.IDLE) orb.dimmed = true }
+    private val wakeRetry = Runnable { updateWake() }
+    /** Restarts the wake word listener when its settings or the microphone settings change. */
+    private val prefsChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == Prefs.KEY_WAKE_WORD || key == Prefs.KEY_WAKE_SENSITIVITY || key == Prefs.KEY_WAKE_ENGINE || key in Prefs.MIC_KEYS) {
+            wake.stop()
+            updateWake()
+        }
+    }
     private val followUpTimeout = Runnable {
         if (phase == Phase.LISTENING && listenMode == ListenMode.FOLLOW_UP && !heardFollowUp) {
             voice.stop()
@@ -117,8 +128,11 @@ class OverlayService : Service() {
         agent = ClaudeAgent(prefs, OAuthManager(prefs), car, CarTools(this, car), Memory(this))
         voice = VoiceInput(this, prefs, voiceCallbacks)
         speaker = Speaker(this, prefs) { onSpeechIdle() }
+        wake = WakeWord(this) { onWake() }
         addPanel()
         addOrb()
+        instance = this
+        prefs.listen(prefsChanged)
         setPhase(Phase.IDLE)
     }
 
@@ -138,7 +152,10 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         running = false
+        instance = null
+        prefs.unlisten(prefsChanged)
         cancelTurn()
+        wake.stop()
         scope.cancel()
         voice.stop()
         speaker.shutdown()
@@ -157,6 +174,48 @@ class OverlayService : Service() {
             Phase.IDLE -> startListening()
             Phase.LISTENING -> voice.finishNow()
             else -> cancelTurn()
+        }
+    }
+
+    /** "Hey Claude" was heard: start listening as a tap would, with a beep to say so. */
+    private fun onWake() {
+        if (phase != Phase.IDLE) return
+        orb.dimmed = false
+        startListening()
+        if (phase == Phase.LISTENING) beep()
+    }
+
+    private fun beep() {
+        runCatching {
+            val tone = ToneGenerator(AudioManager.STREAM_MUSIC, 70)
+            tone.startTone(ToneGenerator.TONE_PROP_BEEP, 150)
+            main.postDelayed({ tone.release() }, 500)
+        }.onFailure { android.util.Log.w("OverlayService", "Couldn't beep", it) }
+    }
+
+    /**
+     * Listens for the wake word only while idle, so it never holds the microphone that speech
+     * recognition needs. Stopping it waits until the microphone is released.
+     */
+    private fun updateWake() {
+        main.removeCallbacks(wakeRetry)
+        val wanted = prefs.wakeWord && phase == Phase.IDLE && !micHeld && prefs.isLoggedIn &&
+            hasPermission(Manifest.permission.RECORD_AUDIO)
+        val moonshine = prefs.wakeEngine == Prefs.WAKE_MOONSHINE
+        val ready = if (moonshine) MoonshineModel.isReady(this) else VoskModel.isReady(this)
+        if (wanted && ready) {
+            if (moonshine) {
+                val names = prefs.wakeNames
+                val atStart = prefs.wakeSensitivity == Prefs.WAKE_LOW
+                wake.start { MoonshineWakeDetector(MoonshineModel.load(this), names, atStart) }
+            } else {
+                val confidence = prefs.wakeConfidence
+                wake.start { VoskWakeDetector(VoskModel.load(this), confidence) }
+            }
+        } else {
+            wake.stop()
+            // Still downloading: check again in a while.
+            if (wanted) main.postDelayed(wakeRetry, WAKE_RETRY_MS)
         }
     }
 
@@ -388,6 +447,7 @@ class OverlayService : Service() {
 
     private fun setPhase(p: Phase) {
         phase = p
+        updateWake()
         orb.state = when (p) {
             Phase.IDLE -> OrbView.State.IDLE
             Phase.LISTENING -> OrbView.State.LISTENING
@@ -651,6 +711,7 @@ class OverlayService : Service() {
         private const val DIM_AFTER_MS = 10_000L
         private const val LONG_PRESS_MS = 700L
         private const val FOLLOW_UP_MS = 7_000L
+        private const val WAKE_RETRY_MS = 5_000L
         // Words that end a conversation, and words that may accompany them ("no that's all thanks").
         private val SIGN_OFFS = setOf(
             "thanks", "thank", "cheers", "ta", "no", "nope", "nah", "all", "nothing", "stop", "cancel",
@@ -669,6 +730,15 @@ class OverlayService : Service() {
         @Volatile
         var running = false
             private set
+
+        private var instance: OverlayService? = null
+        private var micHeld = false
+
+        /** Pauses the wake word while another part of the app uses the microphone. Call on the main thread. */
+        fun holdMicrophone(held: Boolean) {
+            micHeld = held
+            instance?.updateWake()
+        }
 
         fun start(context: Context) =
             ContextCompat.startForegroundService(context, Intent(context, OverlayService::class.java))

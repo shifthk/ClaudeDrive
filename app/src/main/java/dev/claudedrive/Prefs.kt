@@ -140,12 +140,56 @@ class Prefs(context: Context) {
         get() = sp.getFloat("mic_boost", Microphone.BOOST_OFF)
         set(value) = sp.edit().putFloat("mic_boost", value).apply()
 
+    /** Whether saying "Hey Claude" starts listening, as tapping the floating button does. */
+    var wakeWord: Boolean
+        get() = sp.getBoolean(KEY_WAKE_WORD, false)
+        set(value) = sp.edit().putBoolean(KEY_WAKE_WORD, value).apply()
+
+    /** [WAKE_LOW], [WAKE_NORMAL] or [WAKE_HIGH]. */
+    var wakeSensitivity: Int
+        get() = sp.getInt(KEY_WAKE_SENSITIVITY, WAKE_NORMAL)
+        set(value) = sp.edit().putInt(KEY_WAKE_SENSITIVITY, value).apply()
+
+    /** How sure Vosk must be of each word of the wake phrase. */
+    val wakeConfidence: Float
+        get() = when (wakeSensitivity) {
+            WAKE_LOW -> 0.8f
+            WAKE_HIGH -> 0.4f
+            else -> 0.6f
+        }
+
+    /** Which offline model listens for the wake word: [WAKE_VOSK] or [WAKE_MOONSHINE]. */
+    var wakeEngine: String
+        get() = sp.getString(KEY_WAKE_ENGINE, WAKE_VOSK) ?: WAKE_VOSK
+        set(value) = sp.edit().putString(KEY_WAKE_ENGINE, value).apply()
+
+    /** Spellings Moonshine may give "Claude" that still count; High also takes sound-alikes. */
+    val wakeNames: Set<String>
+        get() = if (wakeSensitivity == WAKE_HIGH) setOf("claude", "claud", "clawed", "clod", "cloud") else setOf("claude")
+
+    /** Calls [listener] with the key of each setting that changes. Keep a reference to it while registered. */
+    fun listen(listener: SharedPreferences.OnSharedPreferenceChangeListener) =
+        sp.registerOnSharedPreferenceChangeListener(listener)
+
+    fun unlisten(listener: SharedPreferences.OnSharedPreferenceChangeListener) =
+        sp.unregisterOnSharedPreferenceChangeListener(listener)
+
     /** Speech services that ignored the sound we recorded for them, so they open the microphone themselves. */
     var micPipeUnsupported: Set<String>
         get() = sp.getStringSet("mic_pipe_unsupported", emptySet()) ?: emptySet()
         set(value) = sp.edit().putStringSet("mic_pipe_unsupported", value).apply()
 
     companion object {
+        const val KEY_WAKE_WORD = "wake_word"
+        const val KEY_WAKE_SENSITIVITY = "wake_sensitivity"
+        const val KEY_WAKE_ENGINE = "wake_engine"
+        const val WAKE_VOSK = "vosk"
+        const val WAKE_MOONSHINE = "moonshine"
+        const val WAKE_LOW = 0
+        const val WAKE_NORMAL = 1
+        const val WAKE_HIGH = 2
+        /** Settings that change how the microphone is opened. */
+        val MIC_KEYS = setOf("mic_device", "mic_source", "mic_boost")
         const val FOLLOW_ALWAYS = "always"
         const val FOLLOW_QUESTIONS = "questions"
         const val FOLLOW_OFF = "off"

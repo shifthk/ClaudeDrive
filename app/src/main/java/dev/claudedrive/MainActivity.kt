@@ -52,6 +52,15 @@ class MainActivity : AppCompatActivity() {
             if (granted(Manifest.permission.RECORD_AUDIO)) MicTestDialog(this, prefs) { refresh() }.show()
             else request(Manifest.permission.RECORD_AUDIO)
         }
+        b.wakeWord.isChecked = prefs.wakeWord
+        b.wakeWord.setOnCheckedChangeListener { _, on ->
+            if (on && !granted(Manifest.permission.RECORD_AUDIO)) request(Manifest.permission.RECORD_AUDIO)
+            if (on) downloadWakeModel()
+            prefs.wakeWord = on
+            refreshModels()
+        }
+        b.wakeSensitivityButton.setOnClickListener { pickWakeSensitivity() }
+        b.wakeEngineButton.setOnClickListener { pickWakeEngine() }
         b.moonshineDownload.setOnClickListener {
             MoonshineModel.download(this)
             refreshModels()
@@ -241,7 +250,56 @@ class MainActivity : AppCompatActivity() {
         b.carVoiceButton.text = "Car's voice: " + (prefs.carVoiceName?.let(::voiceLabel) ?: "default")
         b.voiceSpeedButton.text = "Speaking speed: " + (SPEEDS.firstOrNull { it.first == prefs.voiceSpeed }?.second ?: "${prefs.voiceSpeed}×")
         b.voiceStatus.text = "Car's voice: " + prefs.voiceStatus.ifEmpty { "not checked yet. Tap Test voice." }
-        if (moonshine.isBusy || vosk.isBusy || voice.isBusy) b.root.postDelayed(modelTick, 500)
+        refreshWake(if (prefs.wakeEngine == Prefs.WAKE_MOONSHINE) moonshine else vosk)
+        // Also keeps the wake word's status current while this screen is open.
+        if (moonshine.isBusy || vosk.isBusy || voice.isBusy || prefs.wakeWord) b.root.postDelayed(modelTick, 500)
+    }
+
+    private fun refreshWake(model: ModelState) {
+        val (name, size) = if (prefs.wakeEngine == Prefs.WAKE_MOONSHINE) "Moonshine" to MoonshineModel.DESCRIPTION
+            else "Vosk" to VoskModel.DESCRIPTION
+        b.wakeStatus.text = when {
+            !prefs.wakeWord -> "Off. Tap the floating button to ask."
+            !granted(Manifest.permission.RECORD_AUDIO) -> "Needs microphone access."
+            model is ModelState.Failed -> "Needs $name offline speech, whose download failed. Tap Retry beside it."
+            model != ModelState.Ready -> "Waiting for $name offline speech to download ($size)."
+            !OverlayService.running -> "Starts with the floating button."
+            else -> WakeWord.status
+        } + if (prefs.wakeWord) "\nSay “Hey Claude”, wait for the beep, then ask. Runs on the device; nothing is sent until the beep." else ""
+        b.wakeSensitivityButton.isVisible = prefs.wakeWord
+        b.wakeEngineButton.isVisible = prefs.wakeWord
+        b.wakeEngineButton.text = "Listens with: " + WAKE_ENGINES.first { it.first == prefs.wakeEngine }.second
+        b.wakeSensitivityButton.text = "Wake word sensitivity: " + WAKE_LEVELS.first { it.first == prefs.wakeSensitivity }.second
+    }
+
+    private fun downloadWakeModel() {
+        // Each does nothing once its model is downloaded.
+        if (prefs.wakeEngine == Prefs.WAKE_MOONSHINE) MoonshineModel.download(this) else VoskModel.download(this)
+    }
+
+    private fun pickWakeEngine() {
+        val labels = WAKE_ENGINES.map { (_, name, detail) -> "$name: $detail" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Listen for “Hey Claude” with")
+            .setSingleChoiceItems(labels, WAKE_ENGINES.indexOfFirst { it.first == prefs.wakeEngine }) { dialog, which ->
+                prefs.wakeEngine = WAKE_ENGINES[which].first
+                downloadWakeModel()
+                dialog.dismiss()
+                refreshModels()
+            }
+            .show()
+    }
+
+    private fun pickWakeSensitivity() {
+        val labels = WAKE_LEVELS.map { (_, name, detail) -> "$name: $detail" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Wake word sensitivity")
+            .setSingleChoiceItems(labels, WAKE_LEVELS.indexOfFirst { it.first == prefs.wakeSensitivity }) { dialog, which ->
+                prefs.wakeSensitivity = WAKE_LEVELS[which].first
+                dialog.dismiss()
+                refreshModels()
+            }
+            .show()
     }
 
     private fun pickVoice() {
@@ -504,6 +562,15 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val OFFLINE_SIZE = "45 to 75 MB"
+        private val WAKE_LEVELS = listOf(
+            Triple(Prefs.WAKE_LOW, "Low", "starts by mistake least, but you may need to repeat yourself"),
+            Triple(Prefs.WAKE_NORMAL, "Normal", "the default"),
+            Triple(Prefs.WAKE_HIGH, "High", "hears you most easily, but may start when nobody asked"),
+        )
+        private val WAKE_ENGINES = listOf(
+            Triple(Prefs.WAKE_VOSK, "Vosk", "light on the processor; tested on recordings (${VoskModel.DESCRIPTION})"),
+            Triple(Prefs.WAKE_MOONSHINE, "Moonshine", "understands more voices but works the processor harder; not tested yet (${MoonshineModel.DESCRIPTION})"),
+        )
         private val SPEEDS = listOf(
             0.85f to "Slower",
             1f to "Normal",

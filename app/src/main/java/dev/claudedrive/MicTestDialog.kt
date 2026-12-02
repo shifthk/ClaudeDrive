@@ -87,7 +87,12 @@ class MicTestDialog(private val activity: Activity, private val prefs: Prefs, pr
             }
             .setNegativeButton("Cancel", null)
             .create()
-        dialog.setOnDismissListener { stopWorker() }
+        dialog.setOnDismissListener {
+            stopWorker()
+            OverlayService.holdMicrophone(false)
+        }
+        // The wake word would compete with the meter and the scan for the microphone.
+        OverlayService.holdMicrophone(true)
         dialog.show()
         listOf(inputSpinner, sourceSpinner, boostSpinner).forEach { it.onItemSelectedListener = changed }
         startMeter()
