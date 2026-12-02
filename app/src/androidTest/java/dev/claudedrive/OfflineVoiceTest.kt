@@ -25,11 +25,11 @@ class OfflineVoiceTest {
         assertTrue("no audio produced", samples > result.sampleRateHz)
     }
 
-    /** An American man and a British woman: the British voices use a different pronunciation set. */
+    /** An American man, a British woman and an Australian man (from this app's own release, not Moonshine's). */
     @Test
     fun otherVoicesLoadAndSpeak() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        for (id in listOf("en_US-ryan-medium", "en_GB-cori-medium")) {
+        for (id in listOf("en_US-ryan-medium", "en_GB-cori-medium", "en_AU-banjo-medium")) {
             val voice = OfflineVoice.VOICES.first { it.id == id }
             val result = OfflineVoice.load(context, voice).synthesize("Turn left in two hundred metres.")
             val samples = result.samples?.size ?: 0
