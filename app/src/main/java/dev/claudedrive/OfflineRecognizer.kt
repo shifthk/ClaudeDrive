@@ -4,9 +4,6 @@ import ai.moonshine.voice.Transcriber
 import ai.moonshine.voice.TranscriptEvent
 import ai.moonshine.voice.TranscriptEventListener
 import android.content.Context
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -15,9 +12,7 @@ import android.util.Log
 import org.json.JSONObject
 import org.vosk.Recognizer
 import java.util.function.Consumer
-import kotlin.math.log10
 import kotlin.math.max
-import kotlin.math.sqrt
 
 /**
  * Records the microphone itself and feeds an on-device speech model ([Decoder]).
@@ -92,37 +87,24 @@ class OfflineRecognizer(
         }
 
         private fun record(decoder: Decoder) {
-            val minBuf = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            if (minBuf <= 0) return post { onError(SpeechRecognizer.ERROR_AUDIO) }
             val record = try {
-                AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE,
-                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, max(minBuf, RATE),
-                )
+                MicRecorder.open(context, Microphone.Config.from(Prefs(context)), RATE)
             } catch (e: SecurityException) {
                 return post { onError(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) }
-            }
-            if (record.state != AudioRecord.STATE_INITIALIZED) {
-                record.release()
-                return post { onError(SpeechRecognizer.ERROR_AUDIO) }
-            }
+            } ?: return post { onError(SpeechRecognizer.ERROR_AUDIO) }
             try {
-                record.startRecording()
-                if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                    return post { onError(SpeechRecognizer.ERROR_RECOGNIZER_BUSY) }
-                }
+                if (!record.start()) return post { onError(SpeechRecognizer.ERROR_RECOGNIZER_BUSY) }
                 post { onReady() }
                 listen(record, decoder)
             } catch (e: Throwable) {
                 Log.w(TAG, "Offline recognition failed", e)
                 post { onError(SpeechRecognizer.ERROR_CLIENT) }
             } finally {
-                runCatching { record.stop() }
                 record.release()
             }
         }
 
-        private fun listen(record: AudioRecord, decoder: Decoder) {
+        private fun listen(record: MicRecorder, decoder: Decoder) {
             val buf = ShortArray(RATE / 10) // 100 ms
             val started = SystemClock.elapsedRealtime()
             var heardSpeech = false
@@ -135,7 +117,7 @@ class OfflineRecognizer(
                 }
             }
             while (!cancelled) {
-                val n = record.read(buf, 0, buf.size)
+                val n = record.read(buf)
                 if (n < 0) return post { onError(SpeechRecognizer.ERROR_AUDIO) }
                 if (n == 0) continue
                 val level = levelOf(buf, n)
@@ -169,13 +151,8 @@ class OfflineRecognizer(
         fun moonshine(context: Context) = OfflineRecognizer(context, MoonshineModel::isReady) { MoonshineDecoder(MoonshineModel.load(it)) }
 
         /** Maps loudness onto SpeechRecognizer's usual -2..10 dB onRmsChanged scale. */
-        private fun levelOf(buf: ShortArray, n: Int): Float {
-            var sum = 0.0
-            for (i in 0 until n) sum += buf[i].toDouble() * buf[i]
-            val rms = sqrt(sum / n).coerceAtLeast(1.0)
-            val dbfs = 20 * log10(rms / Short.MAX_VALUE)
-            return ((dbfs + 60) / 50 * 12 - 2).toFloat().coerceIn(-2f, 10f)
-        }
+        fun levelOf(buf: ShortArray, n: Int): Float =
+            ((Microphone.dbfs(buf, n) + 60) / 50 * 12 - 2).coerceIn(-2f, 10f)
     }
 }
 

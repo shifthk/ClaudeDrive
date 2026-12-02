@@ -48,6 +48,10 @@ class MainActivity : AppCompatActivity() {
         b.permCar.setOnClickListener { request(*CAR_PERMISSIONS) }
         b.carRow.isVisible = car.isAutomotive
         b.speechServiceButton.setOnClickListener { pickSpeechService() }
+        b.micButton.setOnClickListener {
+            if (granted(Manifest.permission.RECORD_AUDIO)) MicTestDialog(this, prefs) { refresh() }.show()
+            else request(Manifest.permission.RECORD_AUDIO)
+        }
         b.moonshineDownload.setOnClickListener {
             MoonshineModel.download(this)
             refreshModels()
@@ -61,6 +65,9 @@ class MainActivity : AppCompatActivity() {
             refreshModels()
         }
         b.voiceButton.setOnClickListener { pickVoice() }
+        b.offlineVoiceButton.setOnClickListener { pickOfflineVoice() }
+        b.carVoiceButton.setOnClickListener { pickCarEngine() }
+        b.voiceSpeedButton.setOnClickListener { pickSpeed() }
         b.navigationButton.setOnClickListener { pickNavigationApp() }
         b.followUpButton.setOnClickListener { pickFollowUp() }
         b.addPlace.setOnClickListener { addPlace() }
@@ -168,6 +175,17 @@ class MainActivity : AppCompatActivity() {
         }
         b.speechServiceButton.text = "Speech service: ${name(prefs.speechService)?.substringBefore(" (") ?: "Automatic"}"
         val lastGood = name(prefs.lastWorkingSpeechService)
+        val mic = Microphone.Config.from(prefs)
+        b.micButton.text = "Microphone: ${Microphone.summary(this, mic)}"
+        val ownMic = prefs.micPipeUnsupported.mapNotNull { k -> if (k == "default") "system default" else name(k) }
+        val micNote = when {
+            !mic.isCustom -> ""
+            Build.VERSION.SDK_INT < 33 -> "\n\nThe microphone choice applies to Moonshine and Vosk. " +
+                "Car speech services choose their own microphone on this Android version."
+            ownMic.isNotEmpty() -> "\n\nThese services choose their own microphone, so the microphone " +
+                "choice doesn't apply to them: ${ownMic.joinToString(", ")}"
+            else -> ""
+        }
         refreshModels()
         val installed = services.map { "• $it" }.ifEmpty { listOf("• none") }.joinToString("\n")
         val lastError = prefs.lastSpeechError.ifEmpty { "none yet" }
@@ -175,7 +193,7 @@ class MainActivity : AppCompatActivity() {
             "Last service that worked: ${lastGood ?: "none yet"}\n" +
             "Car's default: ${VoiceInput.defaultService(this)}\n\n" +
             "Installed speech services:\n$installed\n\n" +
-            "Last speech error:\n$lastError"
+            "Last speech error:\n$lastError" + micNote
 
         b.accountStatus.text = if (prefs.isLoggedIn) "Signed in to Claude." else "Not signed in."
         refreshClaude()
@@ -219,6 +237,9 @@ class MainActivity : AppCompatActivity() {
             Prefs.VOICE_CAR -> "Car's voice"
             else -> "Automatic"
         }
+        b.offlineVoiceButton.text = "Offline voice: " + OfflineVoice.selected(this).label.substringBefore(" (")
+        b.carVoiceButton.text = "Car's voice: " + (prefs.carVoiceName?.let(::voiceLabel) ?: "default")
+        b.voiceSpeedButton.text = "Speaking speed: " + (SPEEDS.firstOrNull { it.first == prefs.voiceSpeed }?.second ?: "${prefs.voiceSpeed}×")
         b.voiceStatus.text = "Car's voice: " + prefs.voiceStatus.ifEmpty { "not checked yet. Tap Test voice." }
         if (moonshine.isBusy || vosk.isBusy || voice.isBusy) b.root.postDelayed(modelTick, 500)
     }
@@ -237,6 +258,107 @@ class MainActivity : AppCompatActivity() {
                 if (keys[which] == Prefs.VOICE_OFFLINE) OfflineVoice.download(this)
                 dialog.dismiss()
                 refreshModels()
+            }
+            .show()
+    }
+
+    private fun pickOfflineVoice() {
+        val voices = OfflineVoice.VOICES
+        val current = voices.indexOf(OfflineVoice.selected(this))
+        AlertDialog.Builder(this)
+            .setTitle("Offline voice (each is a $OFFLINE_SIZE download)")
+            .setSingleChoiceItems(voices.map { it.label }.toTypedArray(), current) { dialog, which ->
+                prefs.offlineVoiceName = voices[which].id
+                // Choosing one means wanting to hear it: download it now if it isn't already.
+                OfflineVoice.download(this)
+                dialog.dismiss()
+                refreshModels()
+            }
+            .show()
+    }
+
+    /** The car may have several speech engines, each with its own voices. */
+    private fun pickCarEngine() {
+        withCarTts(prefs.carVoiceEngine) { tts ->
+            val engines = tts.engines
+            if (engines.size <= 1) return@withCarTts pickCarVoice(tts)
+            val keys = listOf<String?>(null) + engines.map { it.name }
+            val labels = listOf("Car's default (${engines.firstOrNull { it.name == tts.defaultEngine }?.label ?: "none"})") +
+                engines.map { it.label }
+            AlertDialog.Builder(this)
+                .setTitle("Car's speech engine")
+                .setSingleChoiceItems(labels.toTypedArray(), keys.indexOf(prefs.carVoiceEngine).coerceAtLeast(0)) { dialog, which ->
+                    dialog.dismiss()
+                    if (keys[which] != prefs.carVoiceEngine) {
+                        prefs.carVoiceEngine = keys[which]
+                        prefs.carVoiceName = null
+                    }
+                    tts.shutdown()
+                    withCarTts(keys[which]) { pickCarVoice(it) }
+                }
+                .setOnCancelListener { tts.shutdown() }
+                .show()
+        }
+    }
+
+    private fun pickCarVoice(tts: android.speech.tts.TextToSpeech) {
+        val voices = runCatching { tts.voices }.getOrNull().orEmpty()
+            .filter { it.locale.language == "en" && !it.features.contains("notInstalled") }
+            .sortedWith(compareBy({ it.locale.toLanguageTag() }, { it.isNetworkConnectionRequired }, { it.name }))
+        if (voices.isEmpty()) {
+            tts.shutdown()
+            AlertDialog.Builder(this).setMessage("This speech engine didn't list any English voices.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        val keys = listOf<String?>(null) + voices.map { it.name }
+        val labels = listOf("Engine's default") + voices.map { v ->
+            buildString {
+                append(v.locale.displayName)
+                append(" · ").append(v.name)
+                if (v.isNetworkConnectionRequired) append(" · needs data")
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Car's voice")
+            .setSingleChoiceItems(labels.toTypedArray(), keys.indexOf(prefs.carVoiceName).coerceAtLeast(0)) { dialog, which ->
+                prefs.carVoiceName = keys[which]
+                dialog.dismiss()
+                refreshModels()
+                testVoice()
+            }
+            .setOnDismissListener { tts.shutdown() }
+            .show()
+    }
+
+    /** Starts a speech engine just to list its voices. */
+    private fun withCarTts(engine: String?, then: (android.speech.tts.TextToSpeech) -> Unit) {
+        var tts: android.speech.tts.TextToSpeech? = null
+        tts = android.speech.tts.TextToSpeech(this, { status ->
+            val t = tts ?: return@TextToSpeech
+            if (status == android.speech.tts.TextToSpeech.SUCCESS) {
+                runOnUiThread { if (!isFinishing) then(t) else t.shutdown() }
+            } else {
+                t.shutdown()
+                runOnUiThread {
+                    AlertDialog.Builder(this).setMessage("The car's speech engine didn't start.")
+                        .setPositiveButton("OK", null).show()
+                }
+            }
+        }, engine)
+    }
+
+    private fun voiceLabel(name: String) = name
+
+    private fun pickSpeed() {
+        val current = SPEEDS.indexOfFirst { it.first == prefs.voiceSpeed }.coerceAtLeast(1)
+        AlertDialog.Builder(this)
+            .setTitle("Speaking speed")
+            .setSingleChoiceItems(SPEEDS.map { it.second }.toTypedArray(), current) { dialog, which ->
+                prefs.voiceSpeed = SPEEDS[which].first
+                dialog.dismiss()
+                refreshModels()
+                testVoice()
             }
             .show()
     }
@@ -381,6 +503,13 @@ class MainActivity : AppCompatActivity() {
         ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
 
     companion object {
+        private const val OFFLINE_SIZE = "45 to 75 MB"
+        private val SPEEDS = listOf(
+            0.85f to "Slower",
+            1f to "Normal",
+            1.15f to "A little faster",
+            1.3f to "Faster",
+        )
         private val CAR_PERMISSIONS = arrayOf(
             "android.car.permission.CAR_ENERGY",
             "android.car.permission.CAR_SPEED",

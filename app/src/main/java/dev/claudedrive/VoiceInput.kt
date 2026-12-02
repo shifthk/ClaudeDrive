@@ -3,6 +3,8 @@ package dev.claudedrive
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.media.AudioFormat
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -48,6 +50,8 @@ class VoiceInput(
     }
 
     private var recognizer: SpeechRecognizer? = null
+    /** Our own recording of the chosen microphone, handed to a system service. */
+    private var feeder: MicFeeder? = null
     private val moonshine = OfflineRecognizer.moonshine(context)
     private val vosk = OfflineRecognizer.vosk(context)
     private val main = Handler(Looper.getMainLooper())
@@ -79,9 +83,34 @@ class VoiceInput(
                     .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                     .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
                     .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+                feedMicrophone(engine, intent)
                 r.startListening(intent)
             }
         }
+    }
+
+    /**
+     * When the driver chose a microphone, input type or boost, records it ourselves and hands the
+     * sound to the service. Needs Android 13; a service that ignores it uses its own microphone.
+     */
+    private fun feedMicrophone(engine: Engine.System, intent: Intent) {
+        val config = Microphone.Config.from(prefs)
+        val service = engine.component?.flattenToString() ?: "default"
+        if (Build.VERSION.SDK_INT < 33 || !config.isCustom || service in prefs.micPipeUnsupported) return
+        val f = MicFeeder.open(context, config, OfflineRecognizer.RATE) ?: return
+        feeder = f
+        intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, f.readEnd)
+            .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+            .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+            .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, OfflineRecognizer.RATE)
+        main.postAtTime({
+            if (feeder !== f || f.bytesWritten >= f.bytesFor(PIPE_CHECK_S - 1.0)) return@postAtTime
+            // It isn't reading what we record: let it have the microphone, now and from now on.
+            Log.w(TAG, "$service ignores recorded sound; it will use its own microphone")
+            prefs.micPipeUnsupported = prefs.micPipeUnsupported + service
+            f.finish()
+            feeder = null
+        }, RETRY_TOKEN, SystemClock.uptimeMillis() + (PIPE_CHECK_S * 1000).toLong())
     }
 
     /** The engines to try in order. A single system choice gets one retry. */
@@ -126,6 +155,8 @@ class VoiceInput(
             it.destroy()
         }
         recognizer = null
+        feeder?.finish()
+        feeder = null
     }
 
     private fun markWorking() {
@@ -223,6 +254,8 @@ class VoiceInput(
         const val VOSK = "builtin"
         private const val TAG = "VoiceInput"
         private const val RETRY_DELAY_MS = 500L
+        /** After this long, a service that reads our recording has taken nearly all of it. */
+        private const val PIPE_CHECK_S = 4.0
         private val RETRY_TOKEN = Any()
         private val RETRYABLE_ERRORS = setOf(
             SpeechRecognizer.ERROR_CLIENT,

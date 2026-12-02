@@ -25,6 +25,19 @@ class OfflineVoiceTest {
         assertTrue("no audio produced", samples > result.sampleRateHz)
     }
 
+    /** An American man and a British woman: the British voices use a different pronunciation set. */
+    @Test
+    fun otherVoicesLoadAndSpeak() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        for (id in listOf("en_US-ryan-medium", "en_GB-cori-medium")) {
+            val voice = OfflineVoice.VOICES.first { it.id == id }
+            val result = OfflineVoice.load(context, voice).synthesize("Turn left in two hundred metres.")
+            val samples = result.samples?.size ?: 0
+            Log.i(TAG, "$id: $samples samples at ${result.sampleRateHz} Hz")
+            assertTrue("$id produced no audio", samples > result.sampleRateHz / 2)
+        }
+    }
+
     private companion object {
         const val TAG = "OfflineVoiceTest"
     }

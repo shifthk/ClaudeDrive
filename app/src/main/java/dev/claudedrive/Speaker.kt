@@ -27,7 +27,17 @@ class Speaker(
 
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
-    private val tts = TextToSpeech(app, this)
+    /** The engine [tts] was created with; null is the car's default. */
+    private var enginePackage: String? = prefs.carVoiceEngine
+    private var ttsGeneration = 0
+    private var tts = newTts()
+    private var appliedVoice: String? = null
+
+    /** A callback from an engine that has since been replaced is ignored. */
+    private fun newTts(): TextToSpeech {
+        val gen = ++ttsGeneration
+        return TextToSpeech(app, { status -> if (gen == ttsGeneration) onInit(status) }, enginePackage)
+    }
     private val offline = OfflineVoicePlayer(app) { utteranceEnded() }
     private val buffer = StringBuilder()
     private val queuedBeforeReady = mutableListOf<String>()
@@ -52,6 +62,7 @@ class Speaker(
             main.post { systemFailed("${engineName()} can't speak English") }
             return
         }
+        applyVoice()
         tts.setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ASSISTANT)
@@ -106,6 +117,29 @@ class Speaker(
     /** Starts a new spoken reply. Call on the main thread. */
     fun begin() {
         finished = false
+        if (prefs.carVoiceEngine != enginePackage) {
+            // A different speech engine was chosen in settings: start it.
+            tts.shutdown()
+            enginePackage = prefs.carVoiceEngine
+            system = SystemState.STARTING
+            appliedVoice = null
+            tts = newTts()
+        } else if (system == SystemState.READY) {
+            applyVoice()
+        }
+    }
+
+    /** The voice and speed chosen in settings. */
+    private fun applyVoice() {
+        val name = prefs.carVoiceName
+        if (name != appliedVoice) {
+            val voice = if (name == null) tts.defaultVoice
+            else runCatching { tts.voices }.getOrNull()?.firstOrNull { it.name == name }
+            if (voice != null) tts.voice = voice
+            else Log.w(TAG, "Voice $name isn't available in ${engineName()}")
+            appliedVoice = name
+        }
+        tts.setSpeechRate(prefs.voiceSpeed)
     }
 
     /** Appends streamed text; complete sentences are spoken right away. Call on the main thread. */

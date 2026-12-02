@@ -5,64 +5,117 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.PlaybackParams
 import android.os.SystemClock
 import android.util.Log
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
 
-/** Downloads and loads Moonshine's offline Kokoro voice, for cars without a usable speech engine. */
+/** Downloads and loads Moonshine's offline (Piper) voices, for cars without a usable speech engine. */
 object OfflineVoice {
 
-    const val DESCRIPTION = "about 45 MB"
+    /** A Piper voice. Moonshine 0.1.6 can't run its Kokoro voices on Android (an unsupported ONNX operator). */
+    data class Option(val id: String, val label: String) {
+        val language get() = if (id.startsWith("en_GB")) "en_gb" else "en_us"
+        val voice get() = "piper_$id"
+    }
+
+    const val DEFAULT = "en_US-lessac-medium"
+    const val DESCRIPTION = "45 to 75 MB"
     private const val TAG = "OfflineVoice"
-    private const val LANGUAGE = "en_us"
-    // A Piper voice: Moonshine 0.1.6 can't run its Kokoro voices on Android (an unsupported ONNX operator).
-    private const val VOICE = "piper_en_US-lessac-medium"
-    private const val READY_MARKER = "offline-voice.ready"
 
+    val VOICES = listOf(
+        Option(DEFAULT, "Lessac: American woman (default)"),
+        Option("en_US-amy-medium", "Amy: American woman"),
+        Option("en_US-kristin-medium", "Kristin: American woman"),
+        Option("en_US-hfc_female-medium", "HFC: American woman"),
+        Option("en_US-ljspeech-medium", "LJ: American woman"),
+        Option("en_US-ryan-medium", "Ryan: American man"),
+        Option("en_US-joe-medium", "Joe: American man"),
+        Option("en_US-john-medium", "John: American man"),
+        Option("en_US-bryce-medium", "Bryce: American man"),
+        Option("en_US-norman-medium", "Norman: American man"),
+        Option("en_US-hfc_male-medium", "HFC: American man"),
+        Option("en_GB-cori-medium", "Cori: British woman"),
+        Option("en_GB-jenny_dioco-medium", "Jenny: British woman"),
+        Option("en_GB-alba-medium", "Alba: Scottish woman"),
+        Option("en_GB-southern_english_female-low", "Southern English woman (lower quality)"),
+        Option("en_GB-alan-medium", "Alan: British man"),
+        Option("en_GB-northern_english_male-medium", "Northern English man"),
+    )
+
+    /** The voice being downloaded and how far along it is. */
     @Volatile
-    private var current: ModelState? = null
+    private var busy: Pair<String, ModelState>? = null
     private var tts: TextToSpeech? = null
+    private var loadedId: String? = null
 
-    fun state(context: Context): ModelState =
-        current ?: if (isReady(context)) ModelState.Ready else ModelState.NotDownloaded
+    fun selected(context: Context): Option {
+        val id = Prefs(context).offlineVoiceName
+        return VOICES.firstOrNull { it.id == id } ?: VOICES[0]
+    }
 
-    fun isReady(context: Context) = current?.isBusy != true && marker(context).exists()
+    fun state(context: Context): ModelState {
+        val voice = selected(context)
+        busy?.takeIf { it.first == voice.id }?.let { return it.second }
+        failed[voice.id]?.let { return it }
+        return if (isReady(context, voice)) ModelState.Ready else ModelState.NotDownloaded
+    }
 
-    private fun marker(context: Context) = File(context.applicationContext.filesDir, READY_MARKER)
+    private val failed = HashMap<String, ModelState.Failed>()
 
-    /** Downloads the voice (by loading it once) in the background unless that is running or done. */
+    fun isReady(context: Context) = isReady(context, selected(context))
+
+    private fun isReady(context: Context, voice: Option): Boolean {
+        if (busy?.let { it.first == voice.id && it.second.isBusy } == true) return false
+        val files = context.applicationContext.filesDir
+        // Before voices could be chosen there was one, with an unnamed marker.
+        return File(files, "offline-voice-${voice.id}.ready").exists() ||
+            (voice.id == DEFAULT && File(files, "offline-voice.ready").exists())
+    }
+
+    /** Downloads the chosen voice (by loading it once) in the background unless that is running or done. */
     @Synchronized
     fun download(context: Context) {
         val app = context.applicationContext
-        if (current?.isBusy == true || isReady(app)) return
-        current = ModelState.Downloading(0)
+        val voice = selected(app)
+        if (busy?.second?.isBusy == true || isReady(app, voice)) return
+        failed.remove(voice.id)
+        busy = voice.id to ModelState.Downloading(0)
         Thread({
-            current = try {
+            try {
                 // v1.3 downloaded a Kokoro voice that can't run; free that space (about 84 MB).
                 File(app.noBackupFilesDir, "moonshine-models/tts-en_us/kokoro").deleteRecursively()
-                load(app) { fraction -> current = ModelState.Downloading((fraction * 100).toInt().coerceIn(0, 99)) }
-                marker(app).createNewFile()
-                ModelState.Ready
+                load(app, voice) { fraction ->
+                    busy = voice.id to ModelState.Downloading((fraction * 100).toInt().coerceIn(0, 99))
+                }
+                File(app.filesDir, "offline-voice-${voice.id}.ready").createNewFile()
             } catch (e: Exception) {
                 Log.w(TAG, "Voice download failed", e)
-                ModelState.Failed(if (e is IOException) "download failed, check the data connection" else "couldn't load the voice: ${e.message}")
+                failed[voice.id] = ModelState.Failed(
+                    if (e is IOException) "download failed, check the data connection" else "couldn't load the voice: ${e.message}"
+                )
+            } finally {
+                busy = null
             }
         }, "offline-voice-download").start()
     }
 
-    /** Loads the voice, downloading it first if needed. Slow, so call off the main thread. */
+    /** Loads a voice (the chosen one by default), downloading it first if needed. Slow, so call off the main thread. */
     @Synchronized
-    fun load(context: Context, onProgress: (Float) -> Unit = {}): TextToSpeech {
-        tts?.let { return it }
-        return TextToSpeech(context.applicationContext)
-            .language(LANGUAGE)
-            .voice(VOICE)
+    fun load(context: Context, voice: Option = selected(context), onProgress: (Float) -> Unit = {}): TextToSpeech {
+        tts?.takeIf { loadedId == voice.id }?.let { return it }
+        val next = TextToSpeech(context.applicationContext)
+            .language(voice.language)
+            .voice(voice.voice)
             .onProgress { fraction, _ -> onProgress(fraction) }
             .apply { load() }
             .onProgress { _, _ -> }
-            .also { tts = it }
+        tts?.let { old -> runCatching { old.close() } }
+        tts = next
+        loadedId = voice.id
+        return next
     }
 }
 
@@ -108,7 +161,10 @@ class OfflineVoicePlayer(private val context: Context, private val onUtteranceEn
         val samples = result.samples ?: return
         if (gen != generation || samples.isEmpty()) return
         val t = trackFor(result.sampleRateHz)
+        val speed = Prefs(context).voiceSpeed.coerceIn(0.5f, 2f)
         t.flush()
+        // Changes the speed and keeps the pitch.
+        runCatching { if (t.playbackParams.speed != speed) t.playbackParams = PlaybackParams().setSpeed(speed).setPitch(1f) }
         t.play()
         val start = t.playbackHeadPosition
         var offset = 0
@@ -118,7 +174,7 @@ class OfflineVoicePlayer(private val context: Context, private val onUtteranceEn
             offset += n
         }
         // write() returns once audio is buffered; wait until it has actually played.
-        val deadline = SystemClock.elapsedRealtime() + samples.size * 1000L / result.sampleRateHz + 1000
+        val deadline = SystemClock.elapsedRealtime() + (samples.size * 1000L / result.sampleRateHz / speed).toLong() + 1000
         while (gen == generation && t.playbackHeadPosition - start < offset && SystemClock.elapsedRealtime() < deadline) {
             Thread.sleep(20)
         }

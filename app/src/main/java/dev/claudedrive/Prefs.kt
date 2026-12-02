@@ -106,6 +106,45 @@ class Prefs(context: Context) {
         get() = sp.getString("follow_up", FOLLOW_ALWAYS) ?: FOLLOW_ALWAYS
         set(value) = sp.edit().putString("follow_up", value).apply()
 
+    /** Which downloadable voice speaks offline: an [OfflineVoice.Option] id. */
+    var offlineVoiceName: String
+        get() = sp.getString("offline_voice_name", OfflineVoice.DEFAULT) ?: OfflineVoice.DEFAULT
+        set(value) = sp.edit().putString("offline_voice_name", value).apply()
+
+    /** Package of the car's speech engine to use; null means the car's default engine. */
+    var carVoiceEngine: String?
+        get() = sp.getString("car_voice_engine", null)
+        set(value) = sp.edit().putString("car_voice_engine", value).apply()
+
+    /** Name of one of that engine's voices; null means its default voice. */
+    var carVoiceName: String?
+        get() = sp.getString("car_voice_name", null)
+        set(value) = sp.edit().putString("car_voice_name", value).apply()
+
+    /** 1 is normal speed. */
+    var voiceSpeed: Float
+        get() = sp.getFloat("voice_speed", 1f)
+        set(value) = sp.edit().putFloat("voice_speed", value).apply()
+
+    /** [Microphone] input key; null means the car's default. */
+    var micDevice: String?
+        get() = sp.getString("mic_device", null)
+        set(value) = sp.edit().putString("mic_device", value).apply()
+
+    var micSource: Int
+        get() = sp.getInt("mic_source", Microphone.DEFAULT_SOURCE)
+        set(value) = sp.edit().putInt("mic_source", value).apply()
+
+    /** 1 is no boost, 0 is automatic. */
+    var micBoost: Float
+        get() = sp.getFloat("mic_boost", Microphone.BOOST_OFF)
+        set(value) = sp.edit().putFloat("mic_boost", value).apply()
+
+    /** Speech services that ignored the sound we recorded for them, so they open the microphone themselves. */
+    var micPipeUnsupported: Set<String>
+        get() = sp.getStringSet("mic_pipe_unsupported", emptySet()) ?: emptySet()
+        set(value) = sp.edit().putStringSet("mic_pipe_unsupported", value).apply()
+
     companion object {
         const val FOLLOW_ALWAYS = "always"
         const val FOLLOW_QUESTIONS = "questions"
