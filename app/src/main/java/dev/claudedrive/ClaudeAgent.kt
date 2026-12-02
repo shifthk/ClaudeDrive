@@ -191,7 +191,8 @@ class ClaudeAgent(
         val body = JSONObject().apply {
             put("model", prefs.model)
             put("max_tokens", 4096)
-            put("system", SYSTEM_PROMPT + (if (search) "\n" + SEARCH_PROMPT else "") + "\n\n" + contextNote())
+            put("system", SYSTEM_PROMPT + (if (search) "\n" + SEARCH_PROMPT else "") +
+                (Personality.promptSection(prefs)?.let { "\n\n" + it } ?: "") + "\n\n" + contextNote())
             put("messages", messages)
             put("tools", toolList)
             put("stream", true)
@@ -493,6 +494,7 @@ class ClaudeAgent(
             - If you don't know something, say so in one sentence.
             - When the driver names a saved place ("take me home"), navigate to its saved address. If they ask for a place that isn't saved, ask for the address, or offer to save where the car is now.
             - Confirm saving or forgetting in a few words.
+            - For music, use the spotify tools when you have them. After starting music, confirm in a few words ("Playing Cold Chisel.") and don't describe the track at length; the driver is listening to it.
             - The microphone reopens briefly after you answer, so don't end with "anything else?".
         """.trimIndent()
 

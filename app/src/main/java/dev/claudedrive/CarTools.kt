@@ -17,6 +17,7 @@ import kotlin.math.roundToInt
 class CarTools(private val context: Context, private val car: CarState) {
 
     private val memory = Memory(context)
+    private val spotify = Spotify(context)
 
     data class Result(val content: String, val isError: Boolean = false)
 
@@ -71,13 +72,101 @@ class CarTools(private val context: Context, private val car: CarState) {
         ))
         tools.put(anthropicTool(
             name = CONTROL_MEDIA,
-            description = "Control whichever media app is currently playing.",
+            description = "Send play, pause, next or previous to whichever media app is currently playing " +
+                "(for example the radio or a podcast app). For Spotify, use the spotify tools when they are available.",
             properties = JSONObject().put("action", JSONObject()
                 .put("type", "string")
                 .put("enum", JSONArray().put("play").put("pause").put("next").put("previous"))),
             required = JSONArray().put("action"),
         ))
+        if (spotify.connected) addSpotifyTools(tools)
         return tools
+    }
+
+    private fun addSpotifyTools(tools: JSONArray) {
+        tools.put(anthropicTool(
+            name = SPOTIFY_PLAY,
+            description = "Play music on the driver's Spotify: a song, album, artist or public playlist found by search, " +
+                "one of the driver's own playlists by name, or their Liked Songs. Plays on the active Spotify device " +
+                "(the car or the driver's phone), and opens Spotify on the car if none is active. Needs Spotify Premium. " +
+                "For a mood or genre (\"something chilled\"), search for a playlist.",
+            properties = JSONObject()
+                .put("type", JSONObject().put("type", "string")
+                    .put("enum", JSONArray().put("track").put("album").put("artist").put("playlist").put("my_playlist").put("liked_songs"))
+                    .put("description", "track, album, artist or playlist search all of Spotify; my_playlist is one the driver saved or made"))
+                .put("query", JSONObject().put("type", "string")
+                    .put("description", "What to search for, e.g. \"Khe Sanh Cold Chisel\", \"Midnight Oil\", \"road trip\"; " +
+                        "for my_playlist, the playlist's name. Not needed for liked_songs.")),
+            required = JSONArray().put("type"),
+        ))
+        tools.put(anthropicTool(
+            name = SPOTIFY_CONTROL,
+            description = "Control Spotify playback: resume, pause, skip to the next or previous song, shuffle, repeat or volume.",
+            properties = JSONObject()
+                .put("action", JSONObject().put("type", "string").put("enum", JSONArray(SPOTIFY_ACTIONS)))
+                .put("volume_percent", JSONObject().put("type", "integer").put("minimum", 0).put("maximum", 100)
+                    .put("description", "For action volume: Spotify's own volume, 0 to 100")),
+            required = JSONArray().put("action"),
+        ))
+        tools.put(anthropicTool(
+            name = SPOTIFY_NOW_PLAYING,
+            description = "What Spotify is playing now: song, artists, album, device, volume, shuffle and repeat.",
+        ))
+        tools.put(anthropicTool(
+            name = SPOTIFY_QUEUE,
+            description = "Add a song to the Spotify queue to play after the current one.",
+            properties = JSONObject().put("query", JSONObject().put("type", "string")
+                .put("description", "Song and artist, e.g. \"Down Under Men at Work\"")),
+            required = JSONArray().put("query"),
+        ))
+        tools.put(anthropicTool(
+            name = SPOTIFY_LIKE,
+            description = "Save the song playing on Spotify to the driver's Liked Songs.",
+        ))
+    }
+
+    private suspend fun runSpotify(name: String, input: Map<String, Any?>): Result {
+        if (!spotify.connected) return Result("Spotify isn't connected. The driver can connect it in Claude Drive's settings.", isError = true)
+        return try {
+            when (name) {
+                SPOTIFY_PLAY -> {
+                    val type = input["type"] as? String ?: "track"
+                    if (type !in setOf("track", "album", "artist", "playlist", "my_playlist", "liked_songs")) {
+                        return Result("type must be track, album, artist, playlist, my_playlist or liked_songs", isError = true)
+                    }
+                    Result("Now playing ${spotify.play((input["query"] as? String)?.trim(), type)}.")
+                }
+                SPOTIFY_CONTROL -> {
+                    when (val action = input["action"] as? String) {
+                        "resume" -> spotify.resume()
+                        "pause" -> spotify.pause()
+                        "next" -> spotify.next()
+                        "previous" -> spotify.previous()
+                        "shuffle_on", "shuffle_off" -> spotify.shuffle(action == "shuffle_on")
+                        "repeat_off" -> spotify.repeat("off")
+                        "repeat_song" -> spotify.repeat("track")
+                        "repeat_all" -> spotify.repeat("context")
+                        "volume" -> {
+                            val pct = (input["volume_percent"] as? Number)?.toInt()
+                                ?: return Result("volume_percent is required for volume", isError = true)
+                            spotify.volume(pct)
+                        }
+                        else -> return Result("action must be one of ${SPOTIFY_ACTIONS.joinToString()}", isError = true)
+                    }
+                    Result("Done: ${input["action"]}.")
+                }
+                SPOTIFY_NOW_PLAYING -> Result(spotify.nowPlaying()?.toString() ?: "Nothing is playing on Spotify.")
+                SPOTIFY_QUEUE -> {
+                    val query = (input["query"] as? String)?.trim()
+                    if (query.isNullOrEmpty()) Result("query is required", isError = true)
+                    else Result("Queued ${spotify.queue(query)}.")
+                }
+                SPOTIFY_LIKE -> Result("Saved ${spotify.likeCurrent()} to Liked Songs.")
+                else -> Result("Unknown tool: $name", isError = true)
+            }
+        } catch (e: java.io.IOException) {
+            Result(e.message ?: "Couldn't reach Spotify. The car may have no signal.", isError = true)
+        }
     }
 
     fun label(toolName: String): String = when (toolName) {
@@ -85,6 +174,7 @@ class CarTools(private val context: Context, private val car: CarState) {
         GET_LOCATION -> "Location"
         START_NAVIGATION -> "Navigation"
         CONTROL_MEDIA -> "Media"
+        SPOTIFY_PLAY, SPOTIFY_CONTROL, SPOTIFY_NOW_PLAYING, SPOTIFY_QUEUE, SPOTIFY_LIKE -> "Spotify"
         SAVE_PLACE, REMEMBER, FORGET -> "Memory"
         else -> toolName
     }
@@ -136,6 +226,7 @@ class CarTools(private val context: Context, private val car: CarState) {
                 media(action!!)
             }
         }
+        SPOTIFY_PLAY, SPOTIFY_CONTROL, SPOTIFY_NOW_PLAYING, SPOTIFY_QUEUE, SPOTIFY_LIKE -> runSpotify(name, input)
         else -> Result("Unknown tool: $name", isError = true)
     }
 
@@ -274,5 +365,13 @@ class CarTools(private val context: Context, private val car: CarState) {
         const val SAVE_PLACE = "save_place"
         const val REMEMBER = "remember"
         const val FORGET = "forget"
+        const val SPOTIFY_PLAY = "spotify_play"
+        const val SPOTIFY_CONTROL = "spotify_control"
+        const val SPOTIFY_NOW_PLAYING = "spotify_now_playing"
+        const val SPOTIFY_QUEUE = "spotify_queue"
+        const val SPOTIFY_LIKE = "spotify_like_current_song"
+        private val SPOTIFY_ACTIONS = listOf(
+            "resume", "pause", "next", "previous", "shuffle_on", "shuffle_off", "repeat_off", "repeat_song", "repeat_all", "volume",
+        )
     }
 }

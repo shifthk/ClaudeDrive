@@ -75,6 +75,9 @@ class MainActivity : AppCompatActivity() {
         }
         b.voiceButton.setOnClickListener { pickVoice() }
         b.offlineVoiceButton.setOnClickListener { pickOfflineVoice() }
+        b.googleVoiceButton.setOnClickListener { pickGoogleVoice() }
+        b.spotifyButton.setOnClickListener { setUpSpotify() }
+        b.personalityButton.setOnClickListener { pickPersonality() }
         b.carVoiceButton.setOnClickListener { pickCarEngine() }
         b.voiceSpeedButton.setOnClickListener { pickSpeed() }
         b.navigationButton.setOnClickListener { pickNavigationApp() }
@@ -127,6 +130,133 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refresh()
+        refreshSpotify()
+        refreshPersonality()
+    }
+
+    private fun refreshPersonality() {
+        b.personalityButton.text = "Personality: " + Personality.selected(prefs).name
+    }
+
+    private fun pickPersonality() {
+        val all = Personality.ALL
+        AlertDialog.Builder(this)
+            .setTitle("Personality")
+            .setSingleChoiceItems(all.map { "${it.name}: ${it.summary}" }.toTypedArray(), all.indexOf(Personality.selected(prefs))) { dialog, which ->
+                dialog.dismiss()
+                val chosen = all[which]
+                if (chosen.id == Personality.CUSTOM) return@setSingleChoiceItems describePersonality()
+                prefs.personality = chosen.id
+                refreshPersonality()
+                speakSample(chosen.sample)
+            }
+            .show()
+    }
+
+    private fun describePersonality() {
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val field = EditText(this).apply {
+            hint = "e.g. A cheeky British butler who calls me sir"
+            setText(prefs.customPersonality)
+            minLines = 3
+        }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            addView(TextView(this@MainActivity).apply {
+                text = "Describe how Claude should talk. It still keeps answers short and safe for driving."
+            })
+            addView(field)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Your own personality")
+            .setView(form)
+            .setPositiveButton("Save") { _, _ ->
+                val text = field.text.toString().trim().take(600)
+                if (text.isEmpty()) return@setPositiveButton
+                prefs.customPersonality = text
+                prefs.personality = Personality.CUSTOM
+                refreshPersonality()
+                speakSample(Personality.ALL.first { it.id == Personality.CUSTOM }.sample)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun refreshSpotify() {
+        val spotify = Spotify(this)
+        b.spotifyButton.text = "Spotify: " + when {
+            spotify.connected -> "connected" + (prefs.spotifyUser?.let { " as $it" } ?: "")
+            prefs.spotifyClientId != null -> "connect your account"
+            else -> "set up"
+        }
+        b.spotifyStatus.text = if (spotify.connected)
+            "Ask Claude to play a song, artist, album or one of your playlists, skip, pause, shuffle, queue a song or like what's playing. Controlling playback needs Spotify Premium."
+        else
+            "Lets Claude play and control your Spotify, in the car or on your phone. Needs Spotify Premium and a free Spotify developer app of your own."
+    }
+
+    private fun setUpSpotify() {
+        val spotify = Spotify(this)
+        if (spotify.connected) {
+            AlertDialog.Builder(this)
+                .setTitle("Spotify")
+                .setMessage("Connected" + (prefs.spotifyUser?.let { " as $it" } ?: "") + ".")
+                .setPositiveButton("Close", null)
+                .setNeutralButton("Change Client ID") { _, _ -> askSpotifyClientId() }
+                .setNegativeButton("Disconnect") { _, _ ->
+                    spotify.signOut()
+                    refreshSpotify()
+                }
+                .show()
+        } else if (prefs.spotifyClientId == null) {
+            askSpotifyClientId()
+        } else {
+            AlertDialog.Builder(this)
+                .setTitle("Spotify")
+                .setMessage("Sign in to Spotify to let Claude control your music.")
+                .setPositiveButton("Sign in") { _, _ -> startActivity(Intent(this, SpotifyLoginActivity::class.java)) }
+                .setNeutralButton("Change Client ID") { _, _ -> askSpotifyClientId() }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    private fun askSpotifyClientId() {
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val help = TextView(this).apply {
+            text = "Spotify only lets apps like this one in through a developer app of your own (free, but the account needs Premium):\n\n" +
+                "1. Go to ${Spotify.DASHBOARD} and sign in.\n" +
+                "2. Create app. Any name and description. Redirect URI, exactly:\n${Spotify.REDIRECT_URI}\n" +
+                "3. Tick Web API and save.\n" +
+                "4. Copy the Client ID from the app's settings and paste it below.\n\n" +
+                "No client secret is needed."
+            setTextIsSelectable(true)
+        }
+        val field = EditText(this).apply {
+            hint = "Client ID"
+            setSingleLine()
+            setText(prefs.spotifyClientId.orEmpty())
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            addView(help)
+            addView(field)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Set up Spotify")
+            .setView(android.widget.ScrollView(this).apply { addView(form) })
+            .setPositiveButton("Sign in to Spotify") { _, _ ->
+                val id = field.text.toString().trim()
+                if (id.isEmpty()) return@setPositiveButton
+                if (id != prefs.spotifyClientId) Spotify(this).signOut()
+                prefs.spotifyClientId = id
+                startActivity(Intent(this, SpotifyLoginActivity::class.java))
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun toggleOverlay() {
@@ -244,12 +374,18 @@ class MainActivity : AppCompatActivity() {
         b.voiceButton.text = "Voice: " + when (prefs.voiceEngine) {
             Prefs.VOICE_OFFLINE -> "Offline voice"
             Prefs.VOICE_CAR -> "Car's voice"
+            Prefs.VOICE_GOOGLE -> "Google online voice"
             else -> "Automatic"
         }
+        val google = prefs.voiceEngine == Prefs.VOICE_GOOGLE
+        b.googleVoiceButton.isVisible = google
+        b.googleVoiceButton.text = "Google voice: " +
+            if (prefs.googleTtsKey == null) "add your API key" else GoogleVoice.Voice(prefs.googleVoiceName, "").shortName
         b.offlineVoiceButton.text = "Offline voice: " + OfflineVoice.selected(this).label.substringBefore(" (")
         b.carVoiceButton.text = "Car's voice: " + (prefs.carVoiceName?.let(::voiceLabel) ?: "default")
         b.voiceSpeedButton.text = "Speaking speed: " + (SPEEDS.firstOrNull { it.first == prefs.voiceSpeed }?.second ?: "${prefs.voiceSpeed}×")
-        b.voiceStatus.text = "Car's voice: " + prefs.voiceStatus.ifEmpty { "not checked yet. Tap Test voice." }
+        b.voiceStatus.text = (if (google) "Google voice: " + prefs.googleVoiceStatus.ifEmpty { "not tried yet. Tap Test voice." } + "\n" else "") +
+            "Car's voice: " + prefs.voiceStatus.ifEmpty { "not checked yet. Tap Test voice." }
         refreshWake(if (prefs.wakeEngine == Prefs.WAKE_MOONSHINE) moonshine else vosk)
         // Also keeps the wake word's status current while this screen is open.
         if (moonshine.isBusy || vosk.isBusy || voice.isBusy || prefs.wakeWord) b.root.postDelayed(modelTick, 500)
@@ -303,11 +439,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun pickVoice() {
-        val keys = listOf(Prefs.VOICE_AUTO, Prefs.VOICE_OFFLINE, Prefs.VOICE_CAR)
+        val keys = listOf(Prefs.VOICE_AUTO, Prefs.VOICE_OFFLINE, Prefs.VOICE_CAR, Prefs.VOICE_GOOGLE)
         val labels = arrayOf(
             "Automatic (car's voice, offline voice if it can't speak)",
             "Offline voice (works without the car's speech engine)",
             "Car's voice only",
+            "Google online voice (natural Australian voices; uses mobile data and your Google Cloud key)",
         )
         AlertDialog.Builder(this)
             .setTitle("Voice")
@@ -316,6 +453,7 @@ class MainActivity : AppCompatActivity() {
                 if (keys[which] == Prefs.VOICE_OFFLINE) OfflineVoice.download(this)
                 dialog.dismiss()
                 refreshModels()
+                if (keys[which] == Prefs.VOICE_GOOGLE && prefs.googleTtsKey == null) askGoogleKey()
             }
             .show()
     }
@@ -333,6 +471,92 @@ class MainActivity : AppCompatActivity() {
                 refreshModels()
             }
             .show()
+    }
+
+    /** Asks for the driver's Google Cloud API key, then offers the voices. */
+    private fun askGoogleKey() {
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val sha1 = GoogleVoice.certificateSha1ForDisplay(this) ?: "unknown"
+        val help = TextView(this).apply {
+            text = "In Google Cloud console, turn on the Cloud Text-to-Speech API and create an API key. " +
+                "To keep the key from working anywhere else, restrict it to the Cloud Text-to-Speech API and to the Android app:\n" +
+                "Package: $packageName\nSHA-1: $sha1\n\n" +
+                "The key is stored encrypted on this device and sent only to Google."
+            setTextIsSelectable(true)
+        }
+        val field = EditText(this).apply {
+            hint = "Paste the API key"
+            setSingleLine()
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            addView(help)
+            addView(field)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Google Cloud API key")
+            .setView(form)
+            .setPositiveButton("Save") { _, _ ->
+                val key = field.text.toString().trim()
+                if (key.isNotEmpty()) {
+                    prefs.googleTtsKey = key
+                    prefs.googleVoiceStatus = ""
+                    GoogleVoice.retryNow()
+                    pickGoogleVoice()
+                }
+                refreshModels()
+            }
+            .setNegativeButton("Cancel", null)
+            .apply {
+                if (prefs.googleTtsKey != null) setNeutralButton("Remove key") { _, _ ->
+                    prefs.googleTtsKey = null
+                    prefs.googleVoiceStatus = ""
+                    refreshModels()
+                }
+            }
+            .show()
+    }
+
+    /** Lists Google's Australian voices (which checks the key too). */
+    private fun pickGoogleVoice() {
+        val key = prefs.googleTtsKey ?: return askGoogleKey()
+        b.googleVoiceButton.text = "Google voice: loading voices…"
+        Thread {
+            val result = runCatching { GoogleVoice.voices(this, key) }
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                refreshModels()
+                val voices = result.getOrElse { e ->
+                    AlertDialog.Builder(this)
+                        .setTitle("Couldn't list Google's voices")
+                        .setMessage(e.message ?: "Check the data connection.")
+                        .setPositiveButton("Change key") { _, _ -> askGoogleKey() }
+                        .setNegativeButton("Close", null)
+                        .show()
+                    return@runOnUiThread
+                }
+                if (voices.isEmpty()) {
+                    AlertDialog.Builder(this).setMessage("Google didn't list any Australian voices.")
+                        .setPositiveButton("OK", null).show()
+                    return@runOnUiThread
+                }
+                val labels = listOf("Change API key…") + voices.map { it.label }
+                AlertDialog.Builder(this)
+                    .setTitle("Google voice (Chirp 3 HD costs more than the others)")
+                    .setSingleChoiceItems(labels.toTypedArray(), 1 + voices.indexOfFirst { it.name == prefs.googleVoiceName }) { dialog, which ->
+                        dialog.dismiss()
+                        if (which == 0) return@setSingleChoiceItems askGoogleKey()
+                        prefs.googleVoiceName = voices[which - 1].name
+                        prefs.googleVoiceStatus = ""
+                        GoogleVoice.retryNow()
+                        refreshModels()
+                        testVoice()
+                    }
+                    .show()
+            }
+        }.start()
     }
 
     /** The car may have several speech engines, each with its own voices. */
@@ -517,11 +741,13 @@ class MainActivity : AppCompatActivity() {
 
     private var testSpeaker: Speaker? = null
 
-    private fun testVoice() {
+    private fun testVoice() = speakSample("This is Claude Drive. If you can hear me, the voice is working.")
+
+    private fun speakSample(text: String) {
         testSpeaker?.shutdown()
         testSpeaker = Speaker(this, prefs) { refreshModels() }.apply {
             begin()
-            say("This is Claude Drive. If you can hear me, the voice is working.")
+            say(text)
             finish()
         }
         b.root.postDelayed({ refreshModels() }, 1500)

@@ -4,17 +4,11 @@ import ai.moonshine.voice.AssetDownloader
 import ai.moonshine.voice.ModelSpec
 import ai.moonshine.voice.TextToSpeech
 import android.content.Context
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioTrack
-import android.media.PlaybackParams
-import android.os.SystemClock
 import android.util.Log
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.Executors
 
 /** Downloads and loads Moonshine's offline (Piper) voices, for cars without a usable speech engine. */
 object OfflineVoice {
@@ -127,6 +121,13 @@ object OfflineVoice {
         }, "offline-voice-download").start()
     }
 
+    /** Speaks [text] with the chosen voice; null if it gave no audio. Slow, so call off the main thread. */
+    @Synchronized
+    fun synthesize(context: Context, text: String): Pcm? {
+        val result = load(context).synthesize(text)
+        return result.samples?.takeIf { it.isNotEmpty() }?.let { Pcm(it, result.sampleRateHz) }
+    }
+
     /** Loads a voice (the chosen one by default), downloading it first if needed. Slow, so call off the main thread. */
     @Synchronized
     fun load(context: Context, voice: Option = selected(context), onProgress: (Float) -> Unit = {}): TextToSpeech {
@@ -191,91 +192,5 @@ object OfflineVoice {
             conn.disconnect()
             part.delete()
         }
-    }
-}
-
-/**
- * Speaks sentences with [OfflineVoice] one after another on a background thread.
- * [onUtteranceEnd] is called (on that thread) once per [enqueue], unless [stop] cancelled it.
- */
-class OfflineVoicePlayer(private val context: Context, private val onUtteranceEnd: () -> Unit) {
-    private val worker = Executors.newSingleThreadExecutor { Thread(it, "offline-voice") }
-
-    @Volatile
-    private var generation = 0
-
-    @Volatile
-    private var track: AudioTrack? = null
-
-    fun enqueue(text: String) {
-        val gen = generation
-        worker.execute {
-            try {
-                if (gen == generation) play(text, gen)
-            } catch (e: Exception) {
-                Log.w("OfflineVoice", "Couldn't speak", e)
-            } finally {
-                if (gen == generation) onUtteranceEnd()
-            }
-        }
-    }
-
-    fun stop() {
-        generation++
-        track?.let { runCatching { it.pause(); it.flush() } }
-    }
-
-    fun shutdown() {
-        stop()
-        worker.shutdownNow()
-        track?.release()
-    }
-
-    private fun play(text: String, gen: Int) {
-        val result = OfflineVoice.load(context).synthesize(text)
-        val samples = result.samples ?: return
-        if (gen != generation || samples.isEmpty()) return
-        val t = trackFor(result.sampleRateHz)
-        val speed = Prefs(context).voiceSpeed.coerceIn(0.5f, 2f)
-        t.flush()
-        // Changes the speed and keeps the pitch.
-        runCatching { if (t.playbackParams.speed != speed) t.playbackParams = PlaybackParams().setSpeed(speed).setPitch(1f) }
-        t.play()
-        val start = t.playbackHeadPosition
-        var offset = 0
-        while (offset < samples.size && gen == generation) {
-            val n = t.write(samples, offset, minOf(4096, samples.size - offset), AudioTrack.WRITE_BLOCKING)
-            if (n <= 0) break
-            offset += n
-        }
-        // write() returns once audio is buffered; wait until it has actually played.
-        val deadline = SystemClock.elapsedRealtime() + (samples.size * 1000L / result.sampleRateHz / speed).toLong() + 1000
-        while (gen == generation && t.playbackHeadPosition - start < offset && SystemClock.elapsedRealtime() < deadline) {
-            Thread.sleep(20)
-        }
-    }
-
-    private fun trackFor(rate: Int): AudioTrack {
-        track?.takeIf { it.sampleRate == rate }?.let { return it }
-        track?.release()
-        val minBuf = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
-        return AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                    .setSampleRate(rate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setBufferSizeInBytes(maxOf(minBuf, rate * 4 / 2))
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-            .also { track = it }
     }
 }

@@ -47,6 +47,16 @@ class Prefs(context: Context) {
         get() = sp.getString("model", null)?.takeIf { it in MODELS } ?: MODEL_HAIKU
         set(value) = sp.edit().putString("model", value).apply()
 
+    /** A [Personality] id. */
+    var personality: String
+        get() = sp.getString("personality", Personality.STANDARD) ?: Personality.STANDARD
+        set(value) = sp.edit().putString("personality", value).apply()
+
+    /** The driver's own description, for [Personality.CUSTOM]. */
+    var customPersonality: String
+        get() = sp.getString("custom_personality", "") ?: ""
+        set(value) = sp.edit().putString("custom_personality", value).apply()
+
     var answerLength: String
         get() = sp.getString("answer_length", LENGTH_SHORT) ?: LENGTH_SHORT
         set(value) = sp.edit().putString("answer_length", value).apply()
@@ -72,7 +82,54 @@ class Prefs(context: Context) {
         get() = sp.getString("last_working_speech_service", null)
         set(value) = sp.edit().putString("last_working_speech_service", value).apply()
 
-    /** Which voice speaks answers: [VOICE_AUTO], [VOICE_OFFLINE] or [VOICE_CAR]. */
+    /** Client ID of the driver's own app in Spotify's developer dashboard. */
+    var spotifyClientId: String?
+        get() = sp.getString("spotify_client_id", null)
+        set(value) = sp.edit().putString("spotify_client_id", value?.trim()?.takeIf { it.isNotEmpty() }).apply()
+
+    var spotifyRefreshToken: String?
+        get() = secrets.get(KEY_SPOTIFY_REFRESH)
+        set(value) = secrets.put(KEY_SPOTIFY_REFRESH, value)
+
+    var spotifyAccessToken: String?
+        get() = secrets.get(KEY_SPOTIFY_ACCESS)
+        set(value) = secrets.put(KEY_SPOTIFY_ACCESS, value)
+
+    /** When [spotifyAccessToken] stops working, in milliseconds since 1970. */
+    var spotifyTokenExpiry: Long
+        get() = sp.getLong("spotify_token_expiry", 0)
+        set(value) = sp.edit().putLong("spotify_token_expiry", value).apply()
+
+    /** PKCE verifier and state of a sign-in in progress. */
+    var spotifyVerifier: String?
+        get() = sp.getString("spotify_verifier", null)
+        set(value) = sp.edit().putString("spotify_verifier", value).apply()
+
+    var spotifyState: String?
+        get() = sp.getString("spotify_state", null)
+        set(value) = sp.edit().putString("spotify_state", value).apply()
+
+    /** Display name of the connected Spotify account. */
+    var spotifyUser: String?
+        get() = sp.getString("spotify_user", null)
+        set(value) = sp.edit().putString("spotify_user", value).apply()
+
+    /** The driver's Google Cloud API key for [GoogleVoice]; kept encrypted. */
+    var googleTtsKey: String?
+        get() = secrets.get(KEY_GOOGLE_TTS)
+        set(value) = secrets.put(KEY_GOOGLE_TTS, value?.trim()?.takeIf { it.isNotEmpty() })
+
+    /** Name of one of Google's voices, e.g. en-AU-Chirp3-HD-Aoede. */
+    var googleVoiceName: String
+        get() = sp.getString("google_voice_name", GoogleVoice.DEFAULT_VOICE) ?: GoogleVoice.DEFAULT_VOICE
+        set(value) = sp.edit().putString("google_voice_name", value).apply()
+
+    /** What Google's voice last did, for the settings screen. */
+    var googleVoiceStatus: String
+        get() = sp.getString("google_voice_status", "") ?: ""
+        set(value) = sp.edit().putString("google_voice_status", value).apply()
+
+    /** Which voice speaks answers: [VOICE_AUTO], [VOICE_OFFLINE], [VOICE_CAR] or [VOICE_GOOGLE]. */
     var voiceEngine: String
         get() = sp.getString("voice_engine", VOICE_AUTO) ?: VOICE_AUTO
         set(value) = sp.edit().putString("voice_engine", value).apply()
@@ -203,6 +260,10 @@ class Prefs(context: Context) {
         const val VOICE_AUTO = "auto"
         const val VOICE_OFFLINE = "offline"
         const val VOICE_CAR = "car"
+        const val VOICE_GOOGLE = "google"
+        private const val KEY_GOOGLE_TTS = "google_tts_key"
+        private const val KEY_SPOTIFY_REFRESH = "spotify_refresh_token"
+        private const val KEY_SPOTIFY_ACCESS = "spotify_access_token"
         const val LENGTH_SHORT = "short"
         const val LENGTH_NORMAL = "normal"
         const val LENGTH_DETAILED = "detailed"

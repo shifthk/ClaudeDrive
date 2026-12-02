@@ -14,7 +14,9 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * Speaks streamed text sentence by sentence, so the first sentence plays while the rest is
  * still arriving. Uses the car's speech engine, or the downloaded offline voice when the driver
- * picked it or (in automatic mode) the car's engine can't speak English or fails.
+ * picked it or (in automatic mode) the car's engine can't speak English or fails, or Google's
+ * online voice when the driver picked it and gave a key. When Google fails, the offline voice
+ * (if downloaded) or the car's voice speaks instead.
  * [onIdle] fires on the main thread once [finish] was called and all queued speech has played.
  */
 class Speaker(
@@ -38,7 +40,8 @@ class Speaker(
         val gen = ++ttsGeneration
         return TextToSpeech(app, { status -> if (gen == ttsGeneration) onInit(status) }, enginePackage)
     }
-    private val offline = OfflineVoicePlayer(app) { utteranceEnded() }
+    private val offline = VoicePlayer(app, { OfflineVoice.synthesize(app, it) }) { utteranceEnded() }
+    private val google = VoicePlayer(app, ::googleOrBackup, ::speakWithCar) { utteranceEnded() }
     private val buffer = StringBuilder()
     private val queuedBeforeReady = mutableListOf<String>()
     private val pending = AtomicInteger(0)
@@ -169,12 +172,14 @@ class Speaker(
         pending.set(0)
         if (system == SystemState.READY) tts.stop()
         offline.stop()
+        google.stop()
     }
 
     fun shutdown() {
         stop()
         tts.shutdown()
         offline.shutdown()
+        google.shutdown()
     }
 
     private fun useOffline(): Boolean = OfflineVoice.isReady(app) && when (prefs.voiceEngine) {
@@ -183,10 +188,31 @@ class Speaker(
         else -> system == SystemState.UNUSABLE
     }
 
+    private fun useGoogle(): Boolean = prefs.voiceEngine == Prefs.VOICE_GOOGLE && prefs.googleTtsKey != null
+
+    /** Runs on the Google player's thread: Google's audio, else the offline voice's, else null for the car's voice. */
+    private fun googleOrBackup(text: String): Pcm? =
+        GoogleVoice.speak(app, text)
+            ?: if (OfflineVoice.isReady(app)) OfflineVoice.synthesize(app, text) else null
+
+    /** Speaks a sentence with the car's engine from another thread; counted until the engine finishes it. */
+    private fun speakWithCar(text: String) {
+        pending.incrementAndGet()
+        main.post {
+            val result = if (system == SystemState.READY) tts.speak(text, TextToSpeech.QUEUE_ADD, Bundle(), "u${counter++}")
+            else TextToSpeech.ERROR
+            if (result != TextToSpeech.SUCCESS) utteranceEnded()
+        }
+    }
+
     private fun speak(raw: String) {
         val text = clean(raw)
         if (text.isBlank()) return
         when {
+            useGoogle() -> {
+                pending.incrementAndGet()
+                google.enqueue(text)
+            }
             useOffline() -> {
                 pending.incrementAndGet()
                 offline.enqueue(text)

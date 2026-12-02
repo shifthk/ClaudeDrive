@@ -282,6 +282,20 @@
                 android:textSize="17sp" />
 
             <Button
+                android:id="@+id/googleVoiceButton"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_btn_outline"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:textAllCaps="false"
+                android:textColor="@color/text"
+                android:textSize="17sp" />
+
+            <Button
                 android:id="@+id/offlineVoiceButton"
                 android:layout_width="match_parent"
                 android:layout_height="56dp"
@@ -363,6 +377,33 @@
                 android:textIsSelectable="true" />
         </LinearLayout>
 
+        <!-- Music -->
+        <LinearLayout style="@style/Card">
+
+            <TextView
+                style="@style/CardTitle"
+                android:text="Music" />
+
+            <Button
+                android:id="@+id/spotifyButton"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:background="@drawable/bg_btn_outline"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:textAllCaps="false"
+                android:textColor="@color/text"
+                android:textSize="17sp" />
+
+            <TextView
+                android:id="@+id/spotifyStatus"
+                style="@style/Muted"
+                android:layout_marginTop="8dp"
+                android:textIsSelectable="true" />
+        </LinearLayout>
+
         <!-- Claude -->
         <LinearLayout style="@style/Card">
 
@@ -382,6 +423,20 @@
                 android:layout_height="56dp"
                 android:background="@drawable/bg_btn_outline"
                 android:text="Sign out"
+                android:textAllCaps="false"
+                android:textColor="@color/text"
+                android:textSize="17sp" />
+
+            <Button
+                android:id="@+id/personalityButton"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_btn_outline"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
                 android:textAllCaps="false"
                 android:textColor="@color/text"
                 android:textSize="17sp" />
