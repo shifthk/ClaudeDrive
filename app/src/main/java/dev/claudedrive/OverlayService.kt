@@ -6,8 +6,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -21,6 +23,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.provider.Settings
+import android.util.Log
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -102,6 +108,27 @@ class OverlayService : Service() {
     }
     private val dimOrb = Runnable { if (phase == Phase.IDLE) orb.dimmed = true }
     private val wakeRetry = Runnable { updateWake() }
+
+    /**
+     * Android is handing the app silence instead of the microphone, or refused to let the service use
+     * it (both happen when Android restarts the app in the background while the car is parked).
+     */
+    private var micBlocked = false
+    private var regainAskedAt = -REGAIN_EVERY_MS
+
+    /** When the car wakes up: a fresh microphone, since it may have stopped while the car slept. */
+    private val screenOn = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            Log.i(TAG, "Screen on: reopening the microphone")
+            main.removeCallbacks(afterWakeUp)
+            main.postDelayed(afterWakeUp, 2000)
+        }
+    }
+    private val afterWakeUp = Runnable {
+        if (micBlocked) regainMicrophone(force = true)
+        wake.stop()
+        updateWake()
+    }
     /** Restarts the wake word listener when its settings or the microphone settings change. */
     private val prefsChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == Prefs.KEY_WAKE_WORD || key == Prefs.KEY_WAKE_SENSITIVITY || key == Prefs.KEY_WAKE_ENGINE || key in Prefs.MIC_KEYS) {
@@ -128,7 +155,12 @@ class OverlayService : Service() {
         agent = ClaudeAgent(prefs, OAuthManager(prefs), car, CarTools(this, car), Memory(this))
         voice = VoiceInput(this, prefs, voiceCallbacks)
         speaker = Speaker(this, prefs) { onSpeechIdle() }
-        wake = WakeWord(this) { onWake() }
+        wake = WakeWord(this, onSilenced = {
+            micBlocked = true
+            regainMicrophone()
+        }) { onWake() }
+        ContextCompat.registerReceiver(this, screenOn, IntentFilter(Intent.ACTION_SCREEN_ON), ContextCompat.RECEIVER_NOT_EXPORTED)
+        if (micBlocked) main.post { regainMicrophone(force = true) }
         addPanel()
         addOrb()
         instance = this
@@ -140,6 +172,13 @@ class OverlayService : Service() {
         if (intent?.action == ACTION_STOP) {
             stopSelf()
             return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_REGAIN_MIC) {
+            // Started from MicAccessActivity while it's in front, so Android lets us use the microphone again.
+            Log.i(TAG, "Regaining microphone access")
+            if (startInForeground()) micBlocked = false
+            wake.stop()
+            updateWake()
         }
         return START_STICKY
     }
@@ -154,6 +193,7 @@ class OverlayService : Service() {
         running = false
         instance = null
         prefs.unlisten(prefsChanged)
+        runCatching { unregisterReceiver(screenOn) }
         cancelTurn()
         wake.stop()
         scope.cancel()
@@ -171,7 +211,12 @@ class OverlayService : Service() {
     private fun onOrbTap() {
         orb.dimmed = false
         when (phase) {
-            Phase.IDLE -> startListening()
+            Phase.IDLE -> if (micBlocked && regainMicrophone(force = true)) {
+                // Give Android a moment to hand the microphone back before listening.
+                main.postDelayed({ if (phase == Phase.IDLE) startListening() }, REGAIN_WAIT_MS)
+            } else {
+                startListening()
+            }
             Phase.LISTENING -> voice.finishNow()
             else -> cancelTurn()
         }
@@ -650,7 +695,27 @@ class OverlayService : Service() {
 
     // ---- System ----
 
-    private fun startInForeground() {
+    /**
+     * Opens [MicAccessActivity] for an instant, invisibly, which brings the app to the front so
+     * Android gives it the microphone back. Only while the screen is on, and at most once a minute
+     * unless [force]. @return whether it was opened
+     */
+    private fun regainMicrophone(force: Boolean = false): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - regainAskedAt < REGAIN_EVERY_MS) return false
+        if (!getSystemService(PowerManager::class.java).isInteractive) return false
+        if (!Settings.canDrawOverlays(this)) return false
+        regainAskedAt = now
+        return runCatching {
+            startActivity(
+                Intent(this, MicAccessActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            )
+        }.onFailure { Log.w(TAG, "Couldn't open MicAccessActivity", it) }.isSuccess
+    }
+
+    /** @return false if Android wouldn't let the service use the microphone (the app wasn't in front) */
+    private fun startInForeground(): Boolean {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.notif_channel), NotificationManager.IMPORTANCE_LOW)
@@ -678,7 +743,15 @@ class OverlayService : Service() {
                 type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
             }
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+        return try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+            true
+        } catch (e: Exception) {
+            // Android 14 and later refuse the microphone to a service restarted in the background.
+            Log.w(TAG, "Couldn't start in the foreground with the microphone", e)
+            micBlocked = true
+            false
+        }
     }
 
     private fun requestFocus() {
@@ -703,6 +776,10 @@ class OverlayService : Service() {
 
     companion object {
         const val ACTION_STOP = "dev.claudedrive.action.STOP"
+        const val ACTION_REGAIN_MIC = "dev.claudedrive.action.REGAIN_MIC"
+        private const val TAG = "OverlayService"
+        private const val REGAIN_EVERY_MS = 60_000L
+        private const val REGAIN_WAIT_MS = 800L
         private const val CHANNEL = "assistant"
         private const val NOTIFICATION_ID = 7
         private const val CONFIRM_TIMEOUT_MS = 15_000L
@@ -744,5 +821,13 @@ class OverlayService : Service() {
             ContextCompat.startForegroundService(context, Intent(context, OverlayService::class.java))
 
         fun stop(context: Context) = context.stopService(Intent(context, OverlayService::class.java))
+
+        /** From a screen of the app that is in front: gives the service the microphone back if Android took it. */
+        fun regainMicrophoneIfBlocked(context: Context) {
+            if (instance?.micBlocked != true) return
+            ContextCompat.startForegroundService(
+                context, Intent(context, OverlayService::class.java).setAction(ACTION_REGAIN_MIC),
+            )
+        }
     }
 }

@@ -69,6 +69,15 @@
             android:exported="false"
             android:label="Connect Spotify" />
 
+        <!-- Opens invisibly for an instant so Android gives the microphone back to the service. -->
+        <activity
+            android:name=".MicAccessActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- Lends the Spotify sign-in to Car Maps; checks the caller is signed with the same key. -->
         <provider
             android:name=".SpotifyShareProvider"

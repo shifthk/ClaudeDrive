@@ -145,6 +145,18 @@ class MicRecorder private constructor(
         return isRecording
     }
 
+    /**
+     * Android is handing this app silence instead of the microphone. It does that, without an error,
+     * to an app that lost microphone access, for example after being restarted in the background.
+     */
+    val isSilenced
+        get() = runCatching { record.activeRecordingConfiguration?.isClientSilenced == true }.getOrDefault(false)
+
+    /** Stops recording from another thread, which ends a [read] that is stuck waiting. */
+    fun interrupt() {
+        runCatching { record.stop() }
+    }
+
     /** Fills [out] with boosted mono samples. @return how many, or a negative AudioRecord error */
     fun read(out: ShortArray): Int {
         val want = out.size * channels

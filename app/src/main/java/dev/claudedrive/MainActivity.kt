@@ -129,6 +129,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        OverlayService.regainMicrophoneIfBlocked(this)
         refresh()
         refreshSpotify()
         refreshPersonality()
