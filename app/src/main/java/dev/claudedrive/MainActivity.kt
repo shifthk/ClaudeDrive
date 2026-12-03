@@ -185,28 +185,47 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshSpotify() {
         val spotify = Spotify(this)
+        val carMaps = if (spotify.signedIn) null else SpotifyShare.carMapsStatus(this)
         b.spotifyButton.text = "Spotify: " + when {
-            spotify.connected -> "connected" + (prefs.spotifyUser?.let { " as $it" } ?: "")
+            spotify.signedIn -> "connected" + (prefs.spotifyUser?.let { " as $it" } ?: "")
+            carMaps?.canControl == true -> "using Car Maps' sign-in" + (carMaps.user?.let { " as $it" } ?: "")
             prefs.spotifyClientId != null -> "connect your account"
             else -> "set up"
         }
-        b.spotifyStatus.text = if (spotify.connected)
-            "Ask Claude to play a song, artist, album or one of your playlists, skip, pause, shuffle, queue a song or like what's playing. Controlling playback needs Spotify Premium."
-        else
-            "Lets Claude play and control your Spotify, in the car or on your phone. Needs Spotify Premium and a free Spotify developer app of your own."
+        val using = "Ask Claude to play a song, artist, album or one of your playlists, skip, pause, shuffle, queue a song or like what's playing. Controlling playback needs Spotify Premium."
+        b.spotifyStatus.text = when {
+            spotify.signedIn -> "$using Car Maps uses this sign-in too when it isn't signed in itself."
+            carMaps?.canControl == true -> "$using Signed in through Car Maps; sign out there to disconnect."
+            carMaps?.signedIn == true ->
+                "Car Maps is signed in to Spotify, but only to show what's playing. To let Claude control your music, sign in again in Car Maps (Settings › Spotify) or connect Spotify here."
+            else ->
+                "Lets Claude play and control your Spotify, in the car or on your phone. Needs Spotify Premium and a free Spotify developer app of your own. If you sign in to Spotify in Car Maps instead, Claude Drive uses that."
+        }
     }
 
     private fun setUpSpotify() {
         val spotify = Spotify(this)
-        if (spotify.connected) {
+        val carMaps = if (spotify.signedIn) null else SpotifyShare.carMapsStatus(this)
+        if (spotify.signedIn) {
             AlertDialog.Builder(this)
                 .setTitle("Spotify")
-                .setMessage("Connected" + (prefs.spotifyUser?.let { " as $it" } ?: "") + ".")
+                .setMessage("Connected" + (prefs.spotifyUser?.let { " as $it" } ?: "") + ". Car Maps can use this sign-in too.")
                 .setPositiveButton("Close", null)
                 .setNeutralButton("Change Client ID") { _, _ -> askSpotifyClientId() }
                 .setNegativeButton("Disconnect") { _, _ ->
                     spotify.signOut()
                     refreshSpotify()
+                }
+                .show()
+        } else if (carMaps?.canControl == true) {
+            AlertDialog.Builder(this)
+                .setTitle("Spotify")
+                .setMessage("Using the Spotify sign-in from Car Maps" + (carMaps.user?.let { " ($it)" } ?: "") +
+                    ". To disconnect, sign out of Spotify in Car Maps.")
+                .setPositiveButton("Close", null)
+                .setNeutralButton("Sign in here instead") { _, _ ->
+                    if (prefs.spotifyClientId == null) askSpotifyClientId()
+                    else startActivity(Intent(this, SpotifyLoginActivity::class.java))
                 }
                 .show()
         } else if (prefs.spotifyClientId == null) {

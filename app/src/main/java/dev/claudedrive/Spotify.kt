@@ -2,6 +2,7 @@ package dev.claudedrive
 
 import android.content.Context
 import android.net.Uri
+import android.os.Bundle
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -29,7 +30,14 @@ class Spotify(private val context: Context) {
 
     class SpotifyException(message: String) : IOException(message)
 
-    val connected get() = prefs.spotifyClientId != null && prefs.spotifyRefreshToken != null
+    /** Signed in to Spotify in Claude Drive itself. */
+    val signedIn get() = prefs.spotifyClientId != null && prefs.spotifyRefreshToken != null
+
+    /** Claude can control Spotify: signed in here, or through Car Maps' sign-in when it allows control. */
+    val connected get() = signedIn || SpotifyShare.carMapsStatus(context)?.canControl == true
+
+    /** What this app's own sign-in may do; every sign-in here asks for all of [SCOPES]. */
+    private val scope get() = prefs.spotifyScope ?: SCOPES
 
     // ---- Sign-in ----
 
@@ -79,6 +87,39 @@ class Spotify(private val context: Context) {
         prefs.spotifyRefreshToken = null
         prefs.spotifyAccessToken = null
         prefs.spotifyUser = null
+        prefs.spotifyScope = null
+    }
+
+    // ---- Sharing with Car Maps (see SpotifyShare) ----
+
+    fun shareStatus() = Bundle().apply {
+        putBoolean(SpotifyShare.KEY_SIGNED_IN, signedIn)
+        if (signedIn) {
+            putString(SpotifyShare.KEY_SCOPE, scope)
+            putString(SpotifyShare.KEY_USER, prefs.spotifyUser)
+        }
+    }
+
+    /** An access token from this app's own sign-in; a token borrowed from Car Maps is never passed on. */
+    fun lend(refresh: Boolean) = Bundle().apply {
+        putBoolean(SpotifyShare.KEY_SIGNED_IN, signedIn)
+        if (!signedIn) {
+            putString(SpotifyShare.KEY_ERROR, "Claude Drive isn't signed in to Spotify")
+            return@apply
+        }
+        try {
+            putString(SpotifyShare.KEY_ACCESS_TOKEN, accessToken(forceRefresh = refresh))
+            putLong(SpotifyShare.KEY_EXPIRES_AT, prefs.spotifyTokenExpiry)
+            putString(SpotifyShare.KEY_SCOPE, scope)
+            putString(SpotifyShare.KEY_USER, prefs.spotifyUser)
+        } catch (e: IOException) {
+            putString(SpotifyShare.KEY_ERROR, e.message ?: "Couldn't reach Spotify")
+        }
+    }
+
+    private fun borrowedToken(forceRefresh: Boolean): String {
+        borrowed?.takeIf { !forceRefresh && System.currentTimeMillis() < it.expiresAt }?.let { return it.accessToken }
+        return SpotifyShare.carMapsToken(context, forceRefresh).also { borrowed = it }.accessToken
     }
 
     private fun tokenRequest(form: FormBody) {
@@ -97,10 +138,16 @@ class Spotify(private val context: Context) {
             prefs.spotifyTokenExpiry = System.currentTimeMillis() + json.optLong("expires_in", 3600) * 1000 - 60_000
             // Spotify sometimes sends no new refresh token; the old one stays valid then.
             json.optString("refresh_token").takeIf { it.isNotEmpty() }?.let { prefs.spotifyRefreshToken = it }
+            json.optString("scope").takeIf { it.isNotEmpty() }?.let { prefs.spotifyScope = it }
         }
     }
 
-    private fun accessToken(forceRefresh: Boolean = false): String {
+    /**
+     * One at a time across the app: Spotify may replace the refresh token on each use, so two
+     * refreshes at once (Claude and Car Maps asking together) could leave a used one behind.
+     */
+    private fun accessToken(forceRefresh: Boolean = false): String = synchronized(TOKEN_LOCK) {
+        if (!signedIn) return borrowedToken(forceRefresh)
         val token = prefs.spotifyAccessToken
         if (!forceRefresh && token != null && System.currentTimeMillis() < prefs.spotifyTokenExpiry) return token
         val refresh = prefs.spotifyRefreshToken ?: throw SpotifyException("Spotify isn't connected. Connect it in Claude Drive's settings")
@@ -280,6 +327,12 @@ class Spotify(private val context: Context) {
         private const val API = "https://api.spotify.com/v1"
         private const val SCOPES = "user-read-playback-state user-modify-playback-state user-read-currently-playing " +
             "playlist-read-private playlist-read-collaborative user-library-read user-library-modify"
+        private val TOKEN_LOCK = Any()
+
+        /** The last token borrowed from Car Maps, until it runs out. */
+        @Volatile
+        private var borrowed: SpotifyShare.Token? = null
+
         private const val NO_DEVICE = "No active Spotify device"
         private val JSON = "application/json".toMediaType()
 

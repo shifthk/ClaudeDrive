@@ -109,6 +109,11 @@ class Prefs(context: Context) {
         get() = sp.getString("spotify_state", null)
         set(value) = sp.edit().putString("spotify_state", value).apply()
 
+    /** What the Spotify sign-in may do, as Spotify reported it. */
+    var spotifyScope: String?
+        get() = sp.getString("spotify_scope", null)
+        set(value) = sp.edit().putString("spotify_scope", value).apply()
+
     /** Display name of the connected Spotify account. */
     var spotifyUser: String?
         get() = sp.getString("spotify_user", null)
