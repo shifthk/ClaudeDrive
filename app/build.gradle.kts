@@ -13,8 +13,8 @@ android {
         applicationId = "dev.claudedrive"
         minSdk = 29
         targetSdk = 35
-        versionCode = 14
-        versionName = "1.12"
+        versionCode = 16
+        versionName = "1.14"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
@@ -71,6 +71,7 @@ dependencies {
     implementation("com.alphacephei:vosk-android:0.3.47@aar")
     implementation("net.java.dev.jna:jna:5.13.0@aar")
     implementation("ai.moonshine:moonshine-voice:0.1.6")
+    implementation("com.wireguard.android:tunnel:1.0.20260102")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     testImplementation("junit:junit:4.13.2")
     // Android's own org.json is only a stub in unit tests.

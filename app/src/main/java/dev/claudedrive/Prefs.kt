@@ -109,6 +109,36 @@ class Prefs(context: Context) {
         get() = sp.getString("spotify_state", null)
         set(value) = sp.edit().putString("spotify_state", value).apply()
 
+    /** Address of the driver's Home Assistant, e.g. http://192.168.1.10:8123. */
+    var homeAssistantUrl: String?
+        get() = sp.getString("home_assistant_url", null)
+        set(value) = sp.edit().putString("home_assistant_url", value?.trim()?.takeIf { it.isNotEmpty() }).apply()
+
+    /** A long-lived access token from Home Assistant; kept encrypted. */
+    var homeAssistantToken: String?
+        get() = secrets.get(KEY_HOME_ASSISTANT)
+        set(value) = secrets.put(KEY_HOME_ASSISTANT, value?.trim()?.takeIf { it.isNotEmpty() })
+
+    /** The home's name, as Home Assistant reported it. */
+    var homeAssistantName: String?
+        get() = sp.getString("home_assistant_name", null)
+        set(value) = sp.edit().putString("home_assistant_name", value).apply()
+
+    /** The driver's WireGuard tunnel config (wg-quick format); holds the private key, so kept encrypted. */
+    var wireGuardConfig: String?
+        get() = secrets.get(KEY_WIREGUARD)
+        set(value) = secrets.put(KEY_WIREGUARD, value?.trim()?.takeIf { it.isNotEmpty() })
+
+    /** Send only Claude Drive's traffic through the VPN, rather than the whole car's. */
+    var wireGuardOnlyThisApp: Boolean
+        get() = sp.getBoolean("wireguard_only_this_app", false)
+        set(value) = sp.edit().putBoolean("wireguard_only_this_app", value).apply()
+
+    /** Connect when the assistant starts. */
+    var wireGuardAutoConnect: Boolean
+        get() = sp.getBoolean("wireguard_auto_connect", true)
+        set(value) = sp.edit().putBoolean("wireguard_auto_connect", value).apply()
+
     /** What the Spotify sign-in may do, as Spotify reported it. */
     var spotifyScope: String?
         get() = sp.getString("spotify_scope", null)
@@ -267,6 +297,8 @@ class Prefs(context: Context) {
         const val VOICE_CAR = "car"
         const val VOICE_GOOGLE = "google"
         private const val KEY_GOOGLE_TTS = "google_tts_key"
+        private const val KEY_WIREGUARD = "wireguard_config"
+        private const val KEY_HOME_ASSISTANT = "home_assistant_token"
         private const val KEY_SPOTIFY_REFRESH = "spotify_refresh_token"
         private const val KEY_SPOTIFY_ACCESS = "spotify_access_token"
         const val LENGTH_SHORT = "short"

@@ -159,6 +159,9 @@ class OverlayService : Service() {
             micBlocked = true
             regainMicrophone()
         }) { onWake() }
+        if (prefs.wireGuardAutoConnect && Vpn.isConfigured(this) && !Vpn.isUp(this)) {
+            Vpn.connect(this) { error -> error?.let { Log.w(TAG, "VPN didn't connect: $it") } }
+        }
         ContextCompat.registerReceiver(this, screenOn, IntentFilter(Intent.ACTION_SCREEN_ON), ContextCompat.RECEIVER_NOT_EXPORTED)
         if (micBlocked) main.post { regainMicrophone(force = true) }
         addPanel()

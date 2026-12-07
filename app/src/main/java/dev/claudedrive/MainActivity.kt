@@ -28,6 +28,31 @@ class MainActivity : AppCompatActivity() {
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { refresh() }
 
+    /** Android's "allow this app to set up a VPN" question. */
+    private val vpnConsent =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == RESULT_OK) connectVpn() else {
+                toast("Claude Drive wasn't allowed to run a VPN")
+                refreshVpn()
+            }
+        }
+
+    private val openVpnFile =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@registerForActivityResult
+            val text = runCatching {
+                contentResolver.openInputStream(uri)?.use { it.readBytes().take(64 * 1024).toByteArray().decodeToString() }
+            }.getOrNull()
+            if (text == null) toast("Couldn't read that file") else saveVpnConfig(text)
+        }
+
+    private val vpnTick = object : Runnable {
+        override fun run() {
+            refreshVpn()
+            b.root.postDelayed(this, 2000)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         b = ActivityMainBinding.inflate(layoutInflater)
@@ -77,6 +102,8 @@ class MainActivity : AppCompatActivity() {
         b.offlineVoiceButton.setOnClickListener { pickOfflineVoice() }
         b.googleVoiceButton.setOnClickListener { pickGoogleVoice() }
         b.spotifyButton.setOnClickListener { setUpSpotify() }
+        b.vpnButton.setOnClickListener { setUpVpn() }
+        b.homeButton.setOnClickListener { setUpHome() }
         b.personalityButton.setOnClickListener { pickPersonality() }
         b.carVoiceButton.setOnClickListener { pickCarEngine() }
         b.voiceSpeedButton.setOnClickListener { pickSpeed() }
@@ -133,6 +160,239 @@ class MainActivity : AppCompatActivity() {
         refresh()
         refreshSpotify()
         refreshPersonality()
+        b.root.removeCallbacks(vpnTick)
+        vpnTick.run()
+        refreshHome()
+    }
+
+    // ---- Home Assistant ----
+
+    private fun refreshHome() {
+        val connected = HomeAssistant(this).configured
+        b.homeButton.text = "Home Assistant: " + if (connected) "connected to " + (prefs.homeAssistantName ?: "your home") else "set up"
+        b.homeStatus.text = if (connected) {
+            "Ask Claude to open or close the garage, turn lights on or off, check the heating or whether the doors are locked. " +
+                "Unlocking, disarming and opening the garage or gate need a spoken yes first."
+        } else {
+            "Lets Claude control your Home Assistant: lights, garage door, locks, heating and more. Needs its address and a long-lived access token."
+        }
+    }
+
+    private fun setUpHome() {
+        if (!HomeAssistant(this).configured) return askHomeAssistant()
+        AlertDialog.Builder(this)
+            .setTitle("Home Assistant")
+            .setMessage("Connected to ${prefs.homeAssistantName ?: "your home"} at ${prefs.homeAssistantUrl}.")
+            .setPositiveButton("Close", null)
+            .setNeutralButton("Change") { _, _ -> askHomeAssistant() }
+            .setNegativeButton("Disconnect") { _, _ ->
+                prefs.homeAssistantToken = null
+                prefs.homeAssistantName = null
+                refreshHome()
+            }
+            .show()
+    }
+
+    private fun askHomeAssistant() {
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val help = TextView(this).apply {
+            text = "1. Address: what you open Home Assistant at, e.g. http://192.168.1.10:8123 at home (with the VPN on " +
+                "when you're away), or your https:// address if it's reachable from the internet.\n\n" +
+                "2. Token: in Home Assistant, open your profile, then the Security tab, and under Long-lived access " +
+                "tokens choose Create token. Paste it below. It's kept encrypted on this car."
+            setTextIsSelectable(true)
+        }
+        val url = EditText(this).apply {
+            hint = "http://homeassistant.local:8123"
+            setSingleLine()
+            setText(prefs.homeAssistantUrl.orEmpty())
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+        }
+        val token = EditText(this).apply {
+            hint = "Long-lived access token"
+            setSingleLine()
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            addView(help)
+            addView(url)
+            addView(token)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Connect Home Assistant")
+            .setView(android.widget.ScrollView(this).apply { addView(form) })
+            .setPositiveButton("Connect") { _, _ ->
+                val address = url.text.toString().trim()
+                // Keep the saved token when only the address changes.
+                val key = token.text.toString().trim().ifEmpty { prefs.homeAssistantToken.orEmpty() }
+                if (address.isEmpty() || key.isEmpty()) return@setPositiveButton toast("Add both the address and a token")
+                b.homeButton.text = "Home Assistant: connecting…"
+                Thread {
+                    val result = runCatching { HomeAssistant(this).test(address, key) }
+                    runOnUiThread {
+                        result.onSuccess { name ->
+                            prefs.homeAssistantUrl = address
+                            prefs.homeAssistantToken = key
+                            prefs.homeAssistantName = name
+                            toast("Connected to $name")
+                        }.onFailure { e ->
+                            AlertDialog.Builder(this)
+                                .setTitle("Couldn't connect")
+                                .setMessage(e.message ?: e.javaClass.simpleName)
+                                .setPositiveButton("OK", null)
+                                .show()
+                        }
+                        refreshHome()
+                    }
+                }.start()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // ---- VPN (WireGuard) ----
+
+    private fun toast(message: String) = android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
+
+    private fun refreshVpn() {
+        val configured = Vpn.isConfigured(this)
+        val up = configured && Vpn.isUp(this)
+        b.vpnButton.text = "VPN: " + when {
+            !configured -> "set up WireGuard"
+            up -> "on"
+            else -> "off"
+        }
+        b.vpnStatus.text = if (!configured) {
+            "Connects through your own WireGuard server. Add the tunnel config your server gives you (the text with [Interface] and [Peer])."
+        } else {
+            "WireGuard: " + Vpn.status(this) + ".\n" +
+                (if (prefs.wireGuardOnlyThisApp) "Only Claude Drive's traffic uses the VPN." else "All of the car's traffic uses the VPN.") +
+                (if (prefs.wireGuardAutoConnect) " Connects when the assistant starts." else "")
+        }
+    }
+
+    private fun setUpVpn() {
+        if (!Vpn.isConfigured(this)) return askVpnConfig()
+        val up = Vpn.isUp(this)
+        val options = arrayOf(
+            if (up) "Disconnect" else "Connect",
+            "Traffic through the VPN: " + if (prefs.wireGuardOnlyThisApp) "only Claude Drive" else "the whole car",
+            "Connect when the assistant starts: " + if (prefs.wireGuardAutoConnect) "on" else "off",
+            "Replace the config…",
+            "Remove the VPN",
+        )
+        AlertDialog.Builder(this)
+            .setTitle("WireGuard VPN")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> if (up) Vpn.disconnect(this) { error -> runOnUiThread { error?.let(::toast); refreshVpn() } } else connectVpn()
+                    1 -> pickVpnScope()
+                    2 -> {
+                        prefs.wireGuardAutoConnect = !prefs.wireGuardAutoConnect
+                        refreshVpn()
+                    }
+                    3 -> askVpnConfig()
+                    4 -> AlertDialog.Builder(this)
+                        .setTitle("Remove the VPN?")
+                        .setMessage("Disconnects and deletes the tunnel config, including its private key, from Claude Drive.")
+                        .setPositiveButton("Remove") { _, _ ->
+                            Vpn.disconnect(this) {
+                                prefs.wireGuardConfig = null
+                                runOnUiThread { refreshVpn() }
+                            }
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun pickVpnScope() {
+        val choices = arrayOf(
+            "The whole car (every app)",
+            "Only Claude Drive (Claude, voices, Spotify control)",
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Traffic through the VPN")
+            .setSingleChoiceItems(choices, if (prefs.wireGuardOnlyThisApp) 1 else 0) { d, which ->
+                val only = which == 1
+                d.dismiss()
+                if (only == prefs.wireGuardOnlyThisApp) return@setSingleChoiceItems
+                prefs.wireGuardOnlyThisApp = only
+                // A running tunnel picks up the change when it's brought up again.
+                if (Vpn.isUp(this)) connectVpn() else refreshVpn()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun askVpnConfig() {
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val help = TextView(this).apply {
+            text = "Paste the tunnel config from your WireGuard server, or open a .conf file. It looks like:\n\n" +
+                "[Interface]\nPrivateKey = …\nAddress = 10.0.0.2/32\nDNS = 1.1.1.1\n\n[Peer]\nPublicKey = …\n" +
+                "Endpoint = vpn.example.com:51820\nAllowedIPs = 0.0.0.0/0\n\n" +
+                "The private key stays on this car, encrypted."
+            setTextIsSelectable(true)
+        }
+        val field = EditText(this).apply {
+            hint = "[Interface] …"
+            minLines = 6
+            gravity = android.view.Gravity.TOP
+            typeface = android.graphics.Typeface.MONOSPACE
+            textSize = 13f
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            addView(help)
+            addView(field)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Set up WireGuard")
+            .setView(android.widget.ScrollView(this).apply { addView(form) })
+            .setPositiveButton("Save") { _, _ ->
+                val text = field.text.toString()
+                if (text.isNotBlank()) saveVpnConfig(text)
+            }
+            .setNeutralButton("Open a .conf file") { _, _ ->
+                runCatching { openVpnFile.launch(arrayOf("*/*")) }.onFailure { toast("This car has no file picker; paste the config instead") }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun saveVpnConfig(text: String) {
+        Vpn.check(text)?.let { problem ->
+            AlertDialog.Builder(this)
+                .setTitle("That config didn't work")
+                .setMessage(problem)
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        val wasUp = Vpn.isUp(this)
+        prefs.wireGuardConfig = text
+        refreshVpn()
+        if (wasUp || prefs.wireGuardAutoConnect) connectVpn()
+    }
+
+    /** Asks Android's permission first if needed. */
+    private fun connectVpn() {
+        Vpn.consentIntent(this)?.let { return vpnConsent.launch(it) }
+        b.vpnButton.text = "VPN: connecting…"
+        Vpn.connect(this) { error ->
+            runOnUiThread {
+                error?.let { AlertDialog.Builder(this).setTitle("VPN didn't connect").setMessage(it).setPositiveButton("OK", null).show() }
+                refreshVpn()
+            }
+        }
     }
 
     private fun refreshPersonality() {
@@ -792,6 +1052,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        b.root.removeCallbacks(vpnTick)
         b.root.removeCallbacks(modelTick)
     }
 

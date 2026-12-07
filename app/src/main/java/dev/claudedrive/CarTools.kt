@@ -18,6 +18,7 @@ class CarTools(private val context: Context, private val car: CarState) {
 
     private val memory = Memory(context)
     private val spotify = Spotify(context)
+    private val home = HomeAssistant(context)
 
     data class Result(val content: String, val isError: Boolean = false)
 
@@ -80,6 +81,18 @@ class CarTools(private val context: Context, private val car: CarState) {
             required = JSONArray().put("action"),
         ))
         if (spotify.connected) addSpotifyTools(tools)
+        if (home.configured) addHomeTools(tools)
+        if (Vpn.isConfigured(context)) {
+            tools.put(anthropicTool(
+                name = VPN,
+                description = "Turn the driver's WireGuard VPN on or off, or check whether it's connected. " +
+                    "If Claude Drive's own traffic goes through the VPN and it breaks, you may lose the connection " +
+                    "until it's fixed, so confirm before turning it on when the driver sounds unsure.",
+                properties = JSONObject().put("action", JSONObject().put("type", "string")
+                    .put("enum", JSONArray().put("on").put("off").put("status"))),
+                required = JSONArray().put("action"),
+            ))
+        }
         return tools
     }
 
@@ -123,6 +136,96 @@ class CarTools(private val context: Context, private val car: CarState) {
             name = SPOTIFY_LIKE,
             description = "Save the song playing on Spotify to the driver's Liked Songs.",
         ))
+    }
+
+    private fun addHomeTools(tools: JSONArray) {
+        tools.put(anthropicTool(
+            name = HOME_FIND,
+            description = "Find devices in the driver's Home Assistant and their current state: lights, garage door, " +
+                "locks, heating, sensors and so on, by name, room or type. Use it to get the entity_id before " +
+                "controlling something, or to answer questions like \"is the garage shut?\" or \"how warm is it at home?\".",
+            properties = JSONObject()
+                .put("query", JSONObject().put("type", "string")
+                    .put("description", "Words from the device's name or room, e.g. \"garage\", \"kitchen light\", \"front door\""))
+                .put("domain", JSONObject().put("type", "string")
+                    .put("description", "Optional type, e.g. light, switch, cover, lock, climate, sensor, scene, script")),
+        ))
+        tools.put(anthropicTool(
+            name = HOME_CONTROL,
+            description = "Control a Home Assistant device by calling one of its services, e.g. light.turn_on " +
+                "(data brightness_pct), light.turn_off, switch.toggle, cover.open_cover / close_cover (garage doors, " +
+                "blinds), lock.lock / unlock, climate.set_temperature (data temperature), scene.turn_on, script.turn_on. " +
+                "Find the entity_id with home_find first. Unlocking, disarming and opening garage doors or gates are " +
+                "confirmed with the driver automatically, so don't ask them yourself first.",
+            properties = JSONObject()
+                .put("domain", JSONObject().put("type", "string").put("description", "e.g. light"))
+                .put("service", JSONObject().put("type", "string").put("description", "e.g. turn_on"))
+                .put("entity_id", JSONObject().put("type", "string")
+                    .put("description", "One entity_id, or several separated by commas"))
+                .put("data", JSONObject().put("type", "object")
+                    .put("description", "Optional service data, e.g. {\"brightness_pct\": 40} or {\"temperature\": 21}")),
+            required = JSONArray().put("domain").put("service").put("entity_id"),
+        ))
+        tools.put(anthropicTool(
+            name = HOME_ASSIST,
+            description = "Pass a request in plain words to Home Assistant's own assistant (Assist), e.g. " +
+                "\"turn off all the lights\". Use it when home_find and home_control don't fit, such as areas or " +
+                "Assist's custom sentences. Only covers what the driver has exposed to Assist.",
+            properties = JSONObject().put("text", JSONObject().put("type", "string")),
+            required = JSONArray().put("text"),
+        ))
+    }
+
+    private suspend fun runHome(name: String, input: Map<String, Any?>, confirm: suspend (String) -> Boolean): Result {
+        if (!home.configured) return Result("Home Assistant isn't set up. The driver can add it in Claude Drive's settings.", isError = true)
+        return try {
+            when (name) {
+                HOME_FIND -> Result(withContext(Dispatchers.IO) { home.find(input["query"] as? String, input["domain"] as? String) })
+                HOME_CONTROL -> {
+                    val domain = (input["domain"] as? String)?.trim().orEmpty()
+                    val service = (input["service"] as? String)?.trim().orEmpty()
+                    val entityId = (input["entity_id"] as? String)?.trim().orEmpty()
+                    if (domain.isEmpty() || service.isEmpty() || entityId.isEmpty()) {
+                        return Result("domain, service and entity_id are required", isError = true)
+                    }
+                    val data = when (val d = input["data"]) {
+                        is JSONObject -> d
+                        is Map<*, *> -> JSONObject(d)
+                        is String -> runCatching { JSONObject(d) }.getOrNull()
+                        else -> null
+                    }
+                    for (id in entityId.split(',').map(String::trim).filter(String::isNotEmpty)) {
+                        val entity = withContext(Dispatchers.IO) { home.entity(id) }
+                        val question = HomeAssistant.confirmationFor(domain, service, entity)
+                        if (question != null && !confirm(question)) return Result("The driver said no, so nothing was changed.")
+                    }
+                    Result(withContext(Dispatchers.IO) { home.callService(domain, service, entityId, data) })
+                }
+                HOME_ASSIST -> {
+                    val text = (input["text"] as? String)?.trim().orEmpty()
+                    if (text.isEmpty()) return Result("text is required", isError = true)
+                    if (HomeAssistant.assistNeedsConfirmation(text) && !confirm("Ask Home Assistant to $text?")) {
+                        return Result("The driver said no, so nothing was sent.")
+                    }
+                    Result("Home Assistant says: " + withContext(Dispatchers.IO) { home.assist(text) })
+                }
+                else -> Result("Unknown tool: $name", isError = true)
+            }
+        } catch (e: java.io.IOException) {
+            Result(e.message ?: "Couldn't reach Home Assistant", isError = true)
+        }
+    }
+
+    private suspend fun runVpn(action: String?): Result = withContext(Dispatchers.IO) {
+        if (!Vpn.isConfigured(context)) return@withContext Result("No VPN is set up. The driver can add one in Claude Drive's settings.", isError = true)
+        when (action) {
+            "on" -> Vpn.connectNow(context)?.let { Result("The VPN didn't connect: $it", isError = true) }
+                ?: Result("VPN on. WireGuard ${Vpn.status(context)}.")
+            "off" -> Vpn.disconnectNow(context)?.let { Result("Couldn't turn the VPN off: $it", isError = true) }
+                ?: Result("VPN off.")
+            "status" -> Result("WireGuard VPN: ${Vpn.status(context)}.")
+            else -> Result("action must be on, off or status", isError = true)
+        }
     }
 
     private suspend fun runSpotify(name: String, input: Map<String, Any?>): Result {
@@ -176,6 +279,8 @@ class CarTools(private val context: Context, private val car: CarState) {
         CONTROL_MEDIA -> "Media"
         SPOTIFY_PLAY, SPOTIFY_CONTROL, SPOTIFY_NOW_PLAYING, SPOTIFY_QUEUE, SPOTIFY_LIKE -> "Spotify"
         SAVE_PLACE, REMEMBER, FORGET -> "Memory"
+        VPN -> "VPN"
+        HOME_FIND, HOME_CONTROL, HOME_ASSIST -> "Home"
         else -> toolName
     }
 
@@ -227,6 +332,8 @@ class CarTools(private val context: Context, private val car: CarState) {
             }
         }
         SPOTIFY_PLAY, SPOTIFY_CONTROL, SPOTIFY_NOW_PLAYING, SPOTIFY_QUEUE, SPOTIFY_LIKE -> runSpotify(name, input)
+        VPN -> runVpn(input["action"] as? String)
+        HOME_FIND, HOME_CONTROL, HOME_ASSIST -> runHome(name, input, confirm)
         else -> Result("Unknown tool: $name", isError = true)
     }
 
@@ -370,6 +477,10 @@ class CarTools(private val context: Context, private val car: CarState) {
         const val SPOTIFY_NOW_PLAYING = "spotify_now_playing"
         const val SPOTIFY_QUEUE = "spotify_queue"
         const val SPOTIFY_LIKE = "spotify_like_current_song"
+        const val VPN = "vpn"
+        const val HOME_FIND = "home_find"
+        const val HOME_CONTROL = "home_control"
+        const val HOME_ASSIST = "home_assist"
         private val SPOTIFY_ACTIONS = listOf(
             "resume", "pause", "next", "previous", "shuffle_on", "shuffle_off", "repeat_off", "repeat_song", "repeat_all", "volume",
         )

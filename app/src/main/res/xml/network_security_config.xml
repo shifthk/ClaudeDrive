@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Plain http is allowed so Home Assistant can be reached at a home address such as
+  http://192.168.1.10:8123 (often through the VPN). HomeAssistant.baseUrl refuses http to any address
+  that isn't at home or on a VPN, and every other service the app uses is https.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

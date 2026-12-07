@@ -404,6 +404,60 @@
                 android:textIsSelectable="true" />
         </LinearLayout>
 
+        <!-- Home -->
+        <LinearLayout style="@style/Card">
+
+            <TextView
+                style="@style/CardTitle"
+                android:text="Home" />
+
+            <Button
+                android:id="@+id/homeButton"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:background="@drawable/bg_btn_outline"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:textAllCaps="false"
+                android:textColor="@color/text"
+                android:textSize="17sp" />
+
+            <TextView
+                android:id="@+id/homeStatus"
+                style="@style/Muted"
+                android:layout_marginTop="8dp"
+                android:textIsSelectable="true" />
+        </LinearLayout>
+
+        <!-- VPN -->
+        <LinearLayout style="@style/Card">
+
+            <TextView
+                style="@style/CardTitle"
+                android:text="VPN" />
+
+            <Button
+                android:id="@+id/vpnButton"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:background="@drawable/bg_btn_outline"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:textAllCaps="false"
+                android:textColor="@color/text"
+                android:textSize="17sp" />
+
+            <TextView
+                android:id="@+id/vpnStatus"
+                style="@style/Muted"
+                android:layout_marginTop="8dp"
+                android:textIsSelectable="true" />
+        </LinearLayout>
+
         <!-- Claude -->
         <LinearLayout style="@style/Card">
 

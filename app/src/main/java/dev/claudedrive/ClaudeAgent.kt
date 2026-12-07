@@ -494,6 +494,7 @@ class ClaudeAgent(
             - If you don't know something, say so in one sentence.
             - When the driver names a saved place ("take me home"), navigate to its saved address. If they ask for a place that isn't saved, ask for the address, or offer to save where the car is now.
             - Confirm saving or forgetting in a few words.
+            - For the driver's home (lights, garage door, locks, heating), use the home tools when you have them: find the device, then control it, and say what you did in a few words ("Garage is closing.").
             - For music, use the spotify tools when you have them. After starting music, confirm in a few words ("Playing Cold Chisel.") and don't describe the track at length; the driver is listening to it.
             - The microphone reopens briefly after you answer, so don't end with "anything else?".
         """.trimIndent()
